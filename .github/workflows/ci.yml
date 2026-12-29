@@ -1,52 +1,85 @@
 name: Validate
+run-name: Validate candidate ${{ inputs.revision }}
 on:
-  pull_request:
-  push:
-    branches: [main, 'release/**', 'hotfix/**']
-  schedule:
-    - cron: '0 4 * * 1'
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit ID to test from this repository
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: validate-${{ github.ref }}
-  cancel-in-progress: true
+  group: candidate-${{ inputs.revision }}
+  cancel-in-progress: false
+
 jobs:
-  checks:
+  quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Confirm exact revision
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: test "$(git rev-parse HEAD)" = "$REVISION"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version-file: .nvmrc
           cache: npm
-      - name: Select browser coverage
-        id: browser-plan
-        env:
-          PR_BASE_REF: ${{ github.base_ref }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/ci-test-plan.mjs
       - run: npm ci
       - run: npm run check
       - run: npm run audit
-      - run: npx playwright install --with-deps chromium
-      - name: Full browser suite
-        if: steps.browser-plan.outputs.full == 'true'
-        run: npm run test:e2e
-      - name: Critical browser workflows
-        if: steps.browser-plan.outputs.full != 'true'
-        run: npm run test:e2e -- --project=functional --grep @critical --reporter=list --output=sandbox/playwright/critical
-      - name: Visual comparisons for code changes
-        if: steps.browser-plan.outputs.visual == 'true'
-        run: npm run test:e2e -- --project=visual
-      - name: Retain browser test evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: functional, shard: 1, total: 6}
+          - {suite: functional, shard: 2, total: 6}
+          - {suite: functional, shard: 3, total: 6}
+          - {suite: functional, shard: 4, total: 6}
+          - {suite: functional, shard: 5, total: 6}
+          - {suite: functional, shard: 6, total: 6}
+          - {suite: visual, shard: 1, total: 1}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          name: playwright-evidence
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Confirm exact revision
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: test "$(git rev-parse HEAD)" = "$REVISION"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e -- --project=${{ matrix.suite }} --shard=${{ matrix.shard }}/${{ matrix.total }}
+      - name: Retain failure evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: playwright-${{ matrix.suite }}-${{ matrix.shard }}
           path: sandbox/playwright/
           if-no-files-found: ignore
           retention-days: 7
+
+  checks:
+    if: always()
+    needs: [quality, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all checks to pass
+        run: |
+          test "${{ needs.quality.result }}" = success
+          test "${{ needs.browser.result }}" = success
