@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createServer, get } from 'node:http';
+import { once } from 'node:events';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { drawingSession } from './serve-drawing.mjs';
+import { createFlexoServer } from './serve-flexo.mjs';
+
+const project = '11111111-1111-4111-8111-111111111111';
+const auth = 'test-only-credential';
+const headers = { 'X-Flexo-Client': 'editor' };
+async function listen(t, server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  return 'http://127.0.0.1:' + server.address().port;
+}
+async function gateway(t, drawing, drawings, importer) {
+  const calls = [];
+  const endpoint = await listen(
+    t,
+    createServer((req, res) => {
+      calls.push([req.method, req.url, req.headers.authorization]);
+      res.setHeader('content-type', 'application/json');
+      if (req.url.startsWith('/projects?'))
+        res.end(
+          JSON.stringify([
+            {
+              '@id': project,
+              '@type': 'Project',
+              name: 'Drawing',
+              description: 'unused',
+            },
+          ]),
+        );
+      else res.writeHead(401).end(JSON.stringify({ message: auth }));
+    }),
+  );
+  const directory = await mkdtemp(join(tmpdir(), 'editor-build-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(
+    join(directory, 'index.html'),
+    '<html><head></head><body></body></html>',
+  );
+  await writeFile(join(directory, 'engine.wasm'), 'asset');
+  const url = await listen(
+    t,
+    await createFlexoServer(
+      {
+        token: auth,
+        endpoint,
+        drawing,
+        drawings,
+        importer,
+        imports: Boolean(importer),
+      },
+      directory,
+    ),
+  );
+  return { url, calls };
+}
+test('incomplete import libraries signal missing projects without exposing private reservations', async (t) => {
+  const importer = { uncertainImport: false };
+  const { url, calls } = await gateway(t, undefined, [], importer);
+  const projects = () => fetch(url + '/flexo-api/projects', { headers });
+  const ready = await projects();
+  assert.equal(ready.headers.get('x-flexo-incomplete'), null);
+  assert.deepEqual(await ready.json(), []);
+  importer.uncertainImport = true;
+  const incomplete = await projects();
+  assert.equal(incomplete.headers.get('x-flexo-incomplete'), '1');
+  assert.deepEqual(await incomplete.json(), []);
+  assert.deepEqual(calls, []);
+});
+
+test('the local launcher serves build assets and keeps credentials on the server', async (t) => {
+  const { url, calls } = await gateway(t);
+  const app = await fetch(url + '/app?example=1');
+  const html = await app.text();
+  assert.match(html, /<meta name="flexo-gateway" content="enabled">/);
+  assert(!html.includes(auth));
+  const wasm = await fetch(url + '/engine.wasm');
+  assert.equal(wasm.headers.get('content-type'), 'application/wasm');
+  assert.equal(await wasm.text(), 'asset');
+  const projects = await fetch(url + '/flexo-api/projects', { headers });
+  assert.equal(projects.headers.get('cache-control'), 'no-store');
+  assert.equal(projects.headers.get('access-control-allow-origin'), null);
+  assert.deepEqual(await projects.json(), [{ id: project, name: 'Drawing' }]);
+  assert.deepEqual(calls, [
+    ['GET', '/projects?page%5Bsize%5D=100', 'Bearer ' + auth],
+  ]);
+  const failure = await fetch(
+    url + '/flexo-api/projects/' + project + '/branches',
+    { headers },
+  );
+  assert.equal(failure.status, 502);
+  const body = await failure.text();
+  assert.match(body, /401/);
+  assert(!body.includes(auth));
+});
+
+test('rejects foreign origins, writes, unlisted routes and missing client headers before contacting Flexo', async (t) => {
+  const { url, calls } = await gateway(t);
+  const target = url + '/flexo-api/projects';
+  for (const [path, options, status] of [
+    [target, {}, 403],
+    [target, { headers: { ...headers, Origin: 'https://example.org' } }, 403],
+    [target, { method: 'POST', headers }, 405],
+    [target, { method: 'OPTIONS', headers }, 405],
+    [target + '?url=https://example.org', { headers }, 404],
+    [target + '/' + project + '/commits', { headers }, 404],
+    [url + '/scripts/serve-flexo.mjs', {}, 404],
+  ]) {
+    const response = await fetch(path, options);
+    assert.equal(response.status, status);
+    await response.text();
+  }
+  const [response] = await once(
+    get(target, { headers: { ...headers, Host: 'example.org' } }),
+    'response',
+  );
+  assert.equal(response.statusCode, 403);
+  response.resume();
+  assert.deepEqual(calls, []);
+});
+
+test('only the demo accepts same-origin JSON review and confirmation', async (t) => {
+  const received = [];
+  const drawing = {
+    name: 'Drawing',
+    project,
+    branch: '22222222-2222-4222-8222-222222222222',
+    async review(data) {
+      received.push(data);
+      return { ticket: 'example' };
+    },
+    async confirm(data) {
+      received.push(data);
+      return { commit: 'ok' };
+    },
+  };
+  const { url, calls } = await gateway(t, drawing);
+  const endpoint = url + '/flexo-api/';
+  const list = await fetch(endpoint + 'projects', { headers });
+  assert.deepEqual(await list.json(), [{ id: project, name: 'Drawing' }]);
+  const other = await fetch(
+    endpoint + 'projects/' + drawing.branch + '/branches',
+    { headers },
+  );
+  assert.equal(other.status, 404);
+  assert.deepEqual(calls, []);
+
+  const valid = { ...headers, origin: url, 'Content-Type': 'application/json' };
+  const post = (route, body, options = valid) =>
+    fetch(endpoint + route, { method: 'POST', headers: options, body });
+  for (const [route, data, h, status] of [
+    ['review', '{}', { ...valid, origin: 'https://example.org' }, 403],
+    ['review', '{}', headers, 403],
+    ['review', '{}', { ...valid, 'Content-Type': 'text/plain' }, 403],
+    ['review', '{', valid, 400],
+    ['review', 'x'.repeat(4097), valid, 400],
+    ['commit?url=other', '{}', valid, 405],
+    ['projects', '{}', valid, 405],
+  ]) {
+    const res = await post(route, data, h);
+    assert.equal(res.status, status);
+    await res.text();
+  }
+  assert.deepEqual(received, []);
+  assert.deepEqual(calls, []);
+  const review = await post('review', JSON.stringify({ project }));
+  const ticket = await review.json();
+  const confirmation = await post('commit', JSON.stringify(ticket));
+  assert.deepEqual(await confirmation.json(), { commit: 'ok' });
+  assert.deepEqual(received, [{ project }, { ticket: 'example' }]);
+});
+
+test('two projects keep their own branch, review tickets and publish targets', async (t) => {
+  const other = '22222222-2222-4222-8222-222222222222';
+  const hidden = '33333333-3333-4333-8333-333333333333';
+  const writes = [];
+  const sessions = [project, other].map((id, i) => {
+    const before = {
+      project: id,
+      branch: i ? project : other,
+      commit: 'base',
+      text: 'old',
+    };
+    return {
+      ...drawingSession(
+        before,
+        async ({ text }) => {
+          writes.push([id, text]);
+          return { ...before, commit: 'next', editable: text };
+        },
+        async (_, text) => ({ text }),
+      ),
+      name: 'alias' + i,
+    };
+  });
+  const { url, calls } = await gateway(t, undefined, sessions);
+  const api = url + '/flexo-api/';
+  const get = (path) => fetch(api + 'projects' + path, { headers });
+  const post = (path, body) =>
+    fetch(api + path, {
+      method: 'POST',
+      headers: { ...headers, origin: url, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  assert.deepEqual(await (await get('')).json(), [
+    { id: project, name: 'alias0' },
+    { id: other, name: 'alias1' },
+  ]);
+  assert.equal((await get('/' + hidden + '/branches')).status, 404);
+  assert.equal(
+    (await get('/' + project + '/branches/' + project + '/snapshot')).status,
+    404,
+  );
+  const a = { project, branch: other, commit: 'base', text: 'first' };
+  const b = { project: other, branch: project, commit: 'base', text: 'second' };
+  assert.equal((await post('review', { ...a, project: hidden })).status, 409);
+  assert.equal((await post('review', { ...a, branch: project })).status, 412);
+  const left = await (await post('review', a)).json();
+  const right = await (await post('review', b)).json();
+  assert.equal(
+    (await post('commit', { ticket: left.ticket, project: other })).status,
+    409,
+  );
+  assert.equal((await post('commit', { ticket: 'no-ticket' })).status, 409);
+  assert.deepEqual(writes, []);
+  assert.equal((await post('commit', { ticket: right.ticket })).status, 200);
+  assert.equal((await post('commit', { ticket: left.ticket })).status, 200);
+  assert.equal((await post('commit', { ticket: left.ticket })).status, 412);
+  assert.deepEqual(writes, [
+    [other, 'second'],
+    [project, 'first'],
+  ]);
+  assert.deepEqual(calls, []);
+});
+
+test('only an opted-in library exposes import actions on the same origin', async (t) => {
+  const calls = [];
+  const importer = {
+    review(body) {
+      calls.push(body);
+      return { ticket: 'example' };
+    },
+    confirm(body) {
+      calls.push(body);
+      return { alias: 'garden' };
+    },
+  };
+  const draft = { alias: 'garden', text: 'candidate' };
+  const send = (url, action, data, options = {}) =>
+    fetch(url + '/flexo-api/import/' + action, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        Origin: url,
+        'Content-Type': 'application/json',
+        ...options,
+      },
+      body: JSON.stringify(data),
+    });
+  const ordinary = await gateway(t, undefined, []);
+  assert.equal((await send(ordinary.url, 'review', draft)).status, 405);
+  assert.doesNotMatch(
+    await (await fetch(ordinary.url + '/app')).text(),
+    /name="flexo-import"/,
+  );
+  const { url, calls: upstream } = await gateway(t, undefined, [], importer);
+  assert.match(
+    await (await fetch(url + '/app')).text(),
+    /name="flexo-import" content="enabled"/,
+  );
+  assert.equal(
+    (await send(url, 'review', draft, { Origin: 'https://example.org' }))
+      .status,
+    403,
+  );
+  assert.equal((await send(url, 'confirm?project=x', {})).status, 405);
+  assert.equal(
+    (await send(url, 'confirm', {}, { 'Content-Type': 'text/plain' })).status,
+    403,
+  );
+  assert.equal(
+    (await send(url, 'review', { text: 'x'.repeat(4100) })).status,
+    400,
+  );
+  assert.equal(
+    (await send(url, 'review', draft, { 'X-Flexo-Client': 'other' })).status,
+    403,
+  );
+  assert.equal(
+    (await send(url, 'review', draft, { 'Sec-Fetch-Site': 'cross-site' }))
+      .status,
+    403,
+  );
+  assert.deepEqual(calls, []);
+  const ticket = await (await send(url, 'review', draft)).json();
+  assert.deepEqual(ticket, { ticket: 'example' });
+  const receipt = await (await send(url, 'confirm', ticket)).json();
+  assert.deepEqual(receipt, { alias: 'garden' });
+  assert.deepEqual(calls, [draft, ticket]);
+  assert.deepEqual(upstream, []);
+});

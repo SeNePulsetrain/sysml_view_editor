@@ -1,0 +1,60 @@
+.flexo-import {
+  width: min(460px, calc(95vw - 60px));
+  overflow-wrap: anywhere;
+}
+.flexo-import strong {
+  color: var(--sysml-text);
+  font-weight: 600;
+}
+.flexo-import input + p,
+.flexo-import p + p {
+  margin-top: 6px;
+}
+.flexo-import input[type='file'] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.flexo-import input[type='file']::file-selector-button {
+  cursor: pointer;
+  margin-right: 12px;
+  color: var(--sysml-accent);
+}
+.flexo-import-preview {
+  margin-top: 16px;
+  font-size: 13px;
+}
+.flexo-import-preview pre {
+  padding: 12px;
+  border-radius: var(--sysml-control-radius);
+  background: var(--sysml-subtle);
+  max-height: min(22dvh, 190px);
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.55;
+  margin-top: 8px;
+}
+.flexo-import-preview pre:focus-visible {
+  outline: 2px solid var(--sysml-accent);
+  outline-offset: 2px;
+}
+.flexo-import [role='alert'] {
+  color: var(--sysml-error);
+}
+.flexo-import-preview + p {
+  margin-top: 12px;
+}
+.flexo-import .dialog-actions {
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+@media (max-width: 680px) {
+  .flexo-launch:has(.flexo-import-button) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+  .flexo-launch:has(.flexo-import-button) button {
+    grid-column: 1/-1;
+  }
+}

@@ -1,3 +1,5 @@
+import { FlexoDrawingForm } from '../entry/FlexoDrawingForm';
+import type { DrawingControls, DrawingDraft } from '../entry/flexo-save-client';
 import { Diagram } from '../diagrams/Diagram';
 import { supportsDiagram } from '../diagrams/supports-diagram';
 import { ViewBuilder } from './ViewBuilder';
@@ -14,8 +16,21 @@ import type {
 import type { EditProposal, SemanticCommand } from '$lib/workspace/editing';
 import type { EvaluatedView } from '$lib/workspace/views';
 import { NewPartForm, NewConnectionForm } from './StructuralAuthoring';
+
+const dialogTitles = {
+  file: 'Add source file',
+  project: 'New project',
+  view: 'New view',
+  part: 'New part',
+  connection: 'Connect ports',
+  drawing: 'Edit drawing',
+  proposal: 'Review source change',
+};
+export type WorkbenchDialogKind = keyof typeof dialogTitles;
+
 export function WorkbenchDialogs({
   kind,
+  drawing,
   fallbackFocus,
   model,
   selected,
@@ -29,10 +44,12 @@ export function WorkbenchDialogs({
   onNewProject,
   onAddFile,
   onReviewView,
+  onDrawingDraft,
   onEditView,
   onAccept,
 }: {
-  kind: 'file' | 'project' | 'view' | 'part' | 'connection' | 'proposal' | null;
+  kind: WorkbenchDialogKind | null;
+  drawing?: DrawingControls;
   fallbackFocus?: RefObject<HTMLElement | null>;
   model: ModelSnapshot | null;
   selected?: ModelElement;
@@ -47,27 +64,31 @@ export function WorkbenchDialogs({
   onNewProject: (name: string) => void;
   onEditView: () => void;
   onReviewView: (command: SemanticCommand) => void;
+  onDrawingDraft: (change: DrawingDraft) => void;
   onAccept: () => void;
 }) {
   return (
     <Dialog
       fallbackFocus={fallbackFocus}
       open={kind !== null}
-      title={
-        kind === 'file'
-          ? 'Add source file'
-          : kind === 'project'
-            ? 'New project'
-            : kind === 'view'
-              ? 'New view'
-              : kind === 'part'
-                ? 'New part'
-                : kind === 'connection'
-                  ? 'Connect ports'
-                  : 'Review source change'
-      }
+      title={dialogTitles[kind ?? 'proposal']}
       onClose={onClose}
     >
+      {kind === 'drawing' && drawing && (
+        <FlexoDrawingForm
+          drawing={drawing}
+          busy={busy}
+          onClose={onClose}
+          onReview={onReviewView}
+          onDraft={onDrawingDraft}
+        />
+      )}
+      {kind === 'drawing' && !drawing && (
+        <p role="alert">
+          This drawing is no longer available. Close this dialog and reopen the
+          Flexo branch.
+        </p>
+      )}
       {kind === 'file' && (
         <AddFileForm onClose={onClose} onAdd={onAddFile} busy={busy} />
       )}

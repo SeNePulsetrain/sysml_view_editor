@@ -168,7 +168,7 @@ React Flow draws the interactive diagrams and ELK supplies automatic layout. The
 
 Use **Projects** to return to the launcher and **Resume project** to continue. The live workbench stays mounted while you browse the launcher or landing page, retaining source drafts, accepted history, selection and diagram state. A full reload starts at the launcher; existing browser recovery is offered explicitly. Landing and app share one appearance preference controller.
 
-Models without named views open a temporary project overview. Choose **Explore model** in the diagram’s view selector to browse project/package scopes or an explicit part definition/usage, with separate scope and representation controls and a full qualified scope caption. Overview boxes show package/ownership hierarchy; parallel declarations have separate relationship labels. Exploration uses applied source, preserves drafts and saved named-view positions, and does not persist its scope or allow graphical edits. Typed usages do not automatically expand their type’s internals. Folder write-back and Flexo project/branch checkout remain planned. Opening source imports copies; it does not connect to a folder or remote branch.
+Models without named views open a temporary project overview. Choose **Explore model** in the diagram’s view selector to browse project/package scopes or an explicit part definition/usage, with separate scope and representation controls and a full qualified scope caption. Overview boxes show package/ownership hierarchy; parallel declarations have separate relationship labels. Exploration uses applied source, preserves drafts and saved named-view positions, and does not persist its scope or allow graphical edits. Typed usages do not automatically expand their type’s internals. Folder write-back remains planned. Imported files are local copies. The [optional Flexo gateway](#open-a-local-copy-from-flexo) reads a selected branch commit.
 
 **Download project** saves one `.sysml-project.json`; **Open** accepts that bundle or multiple `.sysml` files. Downloads do not write back to the imported folder. **Local recovery** keeps one recovery copy in this browser using IndexedDB, including applied source, unapplied drafts, diagram positions and the active file/view. On reload, choose **Restore recovery** or **Discard recovery** before new work can replace that copy. The dialog can disable local saving or retry storage failures. Browser storage can be cleared; retain downloaded projects as portable backups. Restored work remains modified until downloaded. With saving enabled, returning to a clean project clears this session’s older recovery; a competing tab cannot silently overwrite a newer copy.
 
@@ -226,7 +226,75 @@ Start with the [documentation index](docs/README.md) for current capabilities, a
 
 This implementation supports a bounded source/structure editing workflow. It does not claim complete SysML v2 language, notation, execution or interchange conformance. Owned-port boundary notation, effective conjugated directions, behavior renderers and broader editing commands remain explicit gaps.
 
-Flexo MMS checkout and publishing are planned; the current workbench uses local project files. Read the [integration research](docs/research/openmbee-flexo-mms.md) and [roadmap](docs/next-steps.md#4-flexo-checkout-then-reviewed-publication) for the proposed direction.
+## Open a local copy from Flexo
+
+On a trusted, single-user machine, build the editor with `npm ci` and `npm run build`. Supply a short-lived, read-only bearer token in the server process environment as `FLEXO_TOKEN`. Never put it in a browser URL, a Vite variable or a tracked file. Run `npm run preview:flexo` and visit `http://127.0.0.1:4180/app`. The ordinary static build and preview do not connect to Flexo.
+
+The optional Node server expects the Flexo SysML v2 API with generated notation enabled at `http://127.0.0.1:8083`. Use `FLEXO_URL` for another HTTP or HTTPS port on 127.0.0.1 and `FLEXO_PORT` to change the editor port. Both services must stay on loopback. Local processes that can access the editor port can read data with the gateway's permissions. Do not expose this service on a shared network. Stop it with Ctrl+C.
+
+1. Choose **Open from Flexo**, select the project and branch, and check the commit ID and element count. A new selection resolves the branch head once and reads each element page and the generated text from that commit.
+2. Choose **Open local copy** to import `generated.sysml`. The editor checks the source before replacing the current model. If the current project has unsaved changes, download it first or decline replacement.
+3. Edit locally and use **Download project**. Flexo stays unchanged. Browser recovery can store a local copy. The project header shows the session's source branch and commit. The downloaded file preserves the editor project, not the repository connection or server IDs as a separate record.
+
+This import is limited to Flexo's UUID-based API, up to 1,000 pages and 50,000 entries per collection, 16 MiB per JSON response and 5 MiB of UTF-8 source. The default page size is 100 (override with `FLEXO_PAGE_SIZE` from 1 to 100). A read times out after 30 seconds. Generated notation may omit original file boundaries, comments, diagram positions and unsupported data. A successful import does not establish a lossless round trip.
+
+For publication and identity preservation, see the [integration research](docs/research/openmbee-flexo-mms.md) and [roadmap](docs/next-steps.md#4-flexo-checkout-then-reviewed-publication) for the proposed direction.
+
+### Optional Drawing exercise
+
+Use only a disposable local lab. The normal Flexo launcher remains read-only. The separate `npm run preview:drawing` command starts a session for one synthetic model by default. Only verified lab projects can receive writes. Closing the preview leaves the test project on the server.
+
+- Build the editor and provide a writable lab token through `FLEXO_TOKEN`. Use a conditional-commit API on `127.0.0.1:8183` with the matching Layer 1 transaction check. This experimental setup requires server changes. The gateway expects `Flexo-Branch-Precondition: if-match` and a strong ETag. An unpatched server may create an empty project before the capability check fails.
+- To enable additions and type changes set `FLEXO_DRAWING_CONVERT=1`. Serve the matching OpenSysML Connect method `POST /sysml.SysMLService/Convert` locally at `127.0.0.1:5182`. The conversion service receives no bearer token. It must reproduce the checked-out graph before adding anything.
+- By default each launch creates a new Drawing. With conversion enabled, set `FLEXO_DRAWING_CONTINUE=1` to return to the same lab project. The first run records a checkpoint in ignored `sandbox/drawing/checkpoint.json`. Treat this file as private. It contains IDs, names, source and the verified branch version. Restarting checks the project, default branch, seed, head, ETag, complete graph and generated text. If verification fails, inspect the branch and keep the checkpoint. Omit the continue flag to start a separate exercise.
+
+1. Visit `http://127.0.0.1:4181/app`. Choose **Open from Flexo**, select the listed Drawing project and its branch, then **Open local copy**.
+2. Choose **Edit drawing**. Rename `mark` to `startPoint`, or choose **Add part**, select **Ring** and name the new part `endPoint`. Choose **Review source**, then **Apply change**. This changes only the local copy. To change an existing type, choose the part and the other type. Use **Prepare type change**, inspect the local draft in `generated.sysml`, then choose **Apply source**. You can also edit that file directly.
+3. Choose **Save to Flexo**. Check the branch, base commit, element ID and change. **Cancel** leaves the server unchanged. **Confirm rename**, **Confirm addition** or **Confirm type change** submits only the reviewed operation. Reviews expire after five minutes.
+4. Once the header shows the verified commit, try another change. Use **Download project** to keep local source, drafts and diagram positions. The download does not carry write access. Returning through the ordinary read-only launcher shows the server notation, including generated identity annotations.
+
+With conversion enabled, each save accepts one rename, one switch between `Dot` and `Ring`, or one new typed part at the end of `Drawing::Canvas`. Keep the initial two parts and add up to ten more. Use a unique identifier of 1 to 64 ASCII letters, digits or underscores starting with a letter or underscore, subject to engine validation. Additions cannot reuse the original name of a renamed part because that name already identifies an element. Both short and qualified types such as `Ring` and `Drawing::Ring` are supported. Flexo shortens the qualified type in generated notation. The editable projection preserves the source spelling and omits only verified identity annotations.
+
+With `FLEXO_DRAWING_STRUCTURE=1` in addition to conversion, the lab also supports custom part definitions and integer attributes. Use a separate lab directory and an API that preserves the OpenSysML `sysx:mappingValues` object for attributes. If the server has no such support, stay in the standard exercise.
+
+1. Choose **Edit drawing** and **Add part definition**, enter `Frame` and choose **Prepare definition**. Inspect the draft, choose **Apply source** and then **Save to Flexo**. Check the owner and confirm.
+2. In **Edit parts**, choose `Canvas` as owner and add a part of type `Frame`. Save this change separately. Choose `Frame` as owner to add a child part. Nested operations prepare a source draft.
+3. Choose **Add attribute** and the owner `Frame`. Enter `size` and a whole number from 0 to 999999. Apply and confirm it, then use **Change attribute** to update the value. Changes to a definition affect all its usages.
+
+The extended exercise allows four new definitions, twelve part usages including any initial parts, and eight attributes in total. Add members at the end of their owner. Names must be unique within that owner and must not hide a definition. Type references must resolve without cycles. The gateway replays exactly one edit, reconstructs the full model with the original identities, and compares it with a separate Toolkit import before requesting a conditional commit. Deletions, formatting edits, arbitrary projects, multiple operations per confirmation and server-side diagram storage remain outside this exercise.
+
+To work with several independent synthetic projects, enable conversion and structure mode, leave `FLEXO_DRAWING_CONTINUE` unset and set `FLEXO_DRAWING_LIBRARY=1`. The library reopens the original checkpoint as **demo** when present. Set `FLEXO_DRAWING_NEW=blue` for one launch to create a new project with the local alias **blue**. Unset it before restarting. Choose a project and branch in **Open from Flexo**. Each project keeps its own branch, source, identifiers and confirmation tickets.
+
+For an empty model, set `FLEXO_MODEL_PACKAGE=Garden` and `FLEXO_MODEL_ROOT=Plot` alongside a new alias such as `FLEXO_DRAWING_NEW=garden`. Provide both names only on creation and unset all three variables on subsequent launches. Choose distinct, valid SysML identifiers of up to 64 ASCII letters, digits or underscores, starting with a letter or underscore. The package name `Drawing` is reserved for the original exercise. Without custom names, a new alias uses that original template.
+
+The example starts with one empty `part def Plot;` inside `Garden`. Choose **Edit drawing** to add a definition such as `Tree` or to add an integer attribute to the root. Save each change separately. After saving a definition, use **Edit parts** to add a typed usage to the root or another definition. All references must stay inside the package. The root is a container and cannot be selected as a type. The same limits apply, with no predefined parts counted against the limit of twelve. Editable source is limited to 3,500 characters. Neither the package nor the root name can be changed after creation.
+
+Use at most eight additional aliases of 1–24 lowercase ASCII letters, digits or hyphens, beginning with a letter. The alias `demo` is reserved. Aliases live in private directories under `sandbox/drawing-library/` and do not rename the server projects. Missing or unverifiable checkpoints are skipped with a terminal warning. If creation was interrupted the alias stays reserved. Check the server before attempting another creation. A restart without a new alias never creates a project. An empty library requires the explicit import mode below.
+
+The gateway sends `If-Match` and requests validation. It compares all resulting IDs and payloads, the compact graph, generated identity annotations, commit predecessor and branch version. A conflict or uncertain result blocks further writes from that copy. Download your local work and inspect the server before continuing. Never assume a lost response means the change failed. See the [verification steps](docs/testing.md#flexo-exercise) for conflict and restart checks.
+
+### Import a synthetic SysML file
+
+In the same isolated structure lab, enable `FLEXO_DRAWING_CONVERT=1`, `FLEXO_DRAWING_STRUCTURE=1`, `FLEXO_DRAWING_LIBRARY=1` and `FLEXO_MODEL_IMPORT=1`. Leave the creation, custom name and continuation settings unset. Use the same conditional API and converter as above. The library can start empty and restarting it does not create projects.
+
+1. Choose **Import to Flexo** and select one synthetic UTF-8 `.sysml` file of at most 16 KiB. Check the formatted text and enter an unused alias. This preview runs locally. The first definition is the root. The following example declares a local type and uses it inside that root.
+
+   ```sysml
+   package Orchard {
+       part def Plot {
+           part apple : Orchard::Tree;
+           attribute width = 8;
+       }
+       part def Tree;
+   }
+   ```
+
+2. Choose **Check with Flexo** to send just the alias and formatted text to the local gateway. It checks the graph and notation with both engines. Inspect the element count. **Cancel** leaves the repository unchanged. **Confirm import** uses a single-use ticket valid for up to five minutes to create a new project. It cannot target an existing project.
+3. Choose **Open from Flexo**, select the alias and branch and check the commit. **Download .sysml** exports only the verified saved source. **Open local copy** opens a working copy. To keep drafts or layout, use **Download project**. Importing the source again under a fresh alias creates independent history.
+
+Use a single package other than `Drawing`, up to five definitions including the root, twelve typed parts and eight integer attributes (0 through 999999). Use either simple or package-qualified local references. Do not instantiate the root, create cycles or use duplicate member names in one definition. Formatting normalizes whitespace and retains declaration order. The formatted source must fit in 3,500 characters. Unsupported input such as comments, metadata, multiple packages and external references stops the import.
+
+The gateway keeps source and identifiers in private local checkpoints. It uses up to 100 elements per page and allows up to 90 seconds per paged read, with a 30-second limit per request. On a lost response, keep local work and restart the launcher. For imports and their subsequent edits it verifies the saved intent against the branch, history and complete element payloads without replaying writes. If the project identity was never received, the branch diverged or verification fails, the alias can remain reserved and unavailable. **Open from Flexo** warns when projects are hidden. The launcher lists skipped aliases. Inspect the lab before any further import. Never delete a checkpoint to force a retry.
 
 ## Contributing
 

@@ -6,6 +6,12 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- The opt-in Flexo lab previews and checks one synthetic SysML file before creating a new project. Download the saved source of a verified branch, reopen imports after edits and verify interrupted writes on restart.
+- The local Flexo launcher opens a selected branch commit as an editable copy using read requests only. A separate disposable Drawing exercise previews and verifies repeated conditional renames, typed additions and type changes. An optional structure mode adds custom part definitions, nested parts and whole-number attributes on a compatible lab server. The optional local project library reopens verified sessions and can start with an empty root definition in a user-named package.
+- When opening a workspace tab fails, keyboard focus returns to the tab chooser after the editor finishes loading.
+- The model overview reserves space for source attribute values inside both definitions and usages, keeping child nodes below the rendered rows.
+- On narrow screens the source panel restores its split height after switching to source-only mode and back.
+- Project overview skips synthetic attributes without a source location when listing authored values. This restores the rover overview with OpenSysML 0.14.1.
 - The browser uses OpenSysML 0.14.1 for model queries and SysML Toolkit 0.14.0 for source edits and language assistance. The compressor, rover and traceability examples use default subject bindings where satisfaction supplies the subject. Existing models that bind a requirement subject with `=` and also specify `satisfy … by …` now report an error. Use `default =` if the satisfaction supplies the subject, or keep the fixed binding and omit the `by` clause.
 - The development server now uses Vite 8.2.6 to address [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7).
 - Contributor checks now enforce React Hooks, complexity and function length rules through ESLint. [#64](https://github.com/Open-MBEE/sysml_view_editor/pull/64)

@@ -4,7 +4,20 @@ import { Button } from '$lib/ui/primitives/button';
 import { AppearanceSettings } from '$lib/ui/AppearanceSettings';
 import type { WorkspaceState } from '$lib/workspace/createWorkspace';
 import { Brand } from '../entry/Brand';
+import { DrawingButton } from '../entry/FlexoDrawingForm';
+import type { DrawingControls } from '../entry/flexo-save-client';
+import { FlexoSave } from '../entry/FlexoSave';
+import type { FlexoSnapshot } from '../entry/FlexoPicker';
 import { EditorTour } from './EditorTour';
+
+export type ProjectOrigin =
+  | string
+  | {
+      label: string;
+      details: string;
+      snapshot?: FlexoSnapshot;
+      blocked?: boolean;
+    };
 
 export function ProjectHeader({
   state,
@@ -17,9 +30,13 @@ export function ProjectHeader({
   onNew,
   onOpen,
   onDownload,
+  onSaved,
+  onBlocked,
+  drawing,
+  onEditDrawing,
 }: {
   state: Pick<WorkspaceState, 'project' | 'dirty' | 'busy'>;
-  origin: string;
+  origin: ProjectOrigin;
   active: boolean;
   projectsRef: Ref<HTMLButtonElement>;
   recovery: ReactNode;
@@ -28,6 +45,10 @@ export function ProjectHeader({
   onNew: () => void;
   onOpen: () => void;
   onDownload: () => void;
+  onSaved: (commit: string, text: string) => void;
+  onBlocked: () => void;
+  drawing?: DrawingControls;
+  onEditDrawing: () => void;
 }) {
   return (
     <header className="topbar">
@@ -46,7 +67,12 @@ export function ProjectHeader({
           {state.project?.name ?? 'Workspace'}
           {state.dirty ? ' · modified' : ''}
         </span>
-        <small className="project-origin">{origin}</small>
+        <small
+          className="project-origin"
+          title={typeof origin === 'string' ? undefined : origin.details}
+        >
+          {typeof origin === 'string' ? origin : origin.label}
+        </small>
       </div>
       <nav aria-label="Project actions">
         <EditorTour />
@@ -70,6 +96,27 @@ export function ProjectHeader({
           <FolderOpen aria-hidden="true" />
           <span className="button-label">Open</span>
         </Button>
+        {active && drawing && (
+          <DrawingButton
+            drawing={drawing}
+            busy={state.busy}
+            onEdit={onEditDrawing}
+          />
+        )}
+        {active &&
+          typeof origin !== 'string' &&
+          origin.snapshot &&
+          state.project && (
+            <FlexoSave
+              key={origin.snapshot.commit}
+              snapshot={origin.snapshot}
+              project={state.project}
+              busy={state.busy}
+              onSaved={onSaved}
+              blocked={!!origin.blocked}
+              onBlocked={onBlocked}
+            />
+          )}
         <Button
           variant="default"
           data-tour-download

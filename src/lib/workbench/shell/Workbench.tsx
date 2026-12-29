@@ -35,15 +35,22 @@ import { Properties } from '../properties/Properties';
 import { diagramRelationshipSelection } from '../properties/diagram-selection';
 import { Issues } from '../issues/Issues';
 import { issueLocation } from '../issues/navigation';
-import { WorkbenchDialogs } from './WorkbenchDialogs';
+import { WorkbenchDialogs, type WorkbenchDialogKind } from './WorkbenchDialogs';
 import {
   useLocalRecovery,
   RecoveryButton,
   RecoveryBanner,
 } from '../recovery/RecoveryControls';
 import type { RecoveryEntry } from '../recovery/envelope';
+import {
+  drawingControls,
+  prepareDrawingDraft,
+  type DrawingDraft,
+} from '../entry/flexo-save-client';
+import { FlexoPicker, type FlexoSnapshot } from '../entry/FlexoPicker';
+
 import { ProjectLauncher } from '../entry/ProjectLauncher';
-import { ProjectHeader } from './ProjectHeader';
+import { ProjectHeader, type ProjectOrigin } from './ProjectHeader';
 import { loadLayout } from './layout';
 import { WorkspaceToolbar } from './WorkspaceToolbar';
 import { SourcePaneHeader } from './SourcePaneHeader';
@@ -54,6 +61,7 @@ import {
   createLocalProject,
   readProjectFiles,
   downloadProject,
+  sourceProject,
 } from './projectFiles';
 import type { EntryRequest } from '../entry/Application';
 import { DocumentPane } from '../documents/DocumentPane';
@@ -61,6 +69,16 @@ import {
   documentSourceTarget,
   type DocumentClick,
 } from '$lib/workspace/documents';
+
+function flexoOrigin(snapshot: FlexoSnapshot, blocked = false): ProjectOrigin {
+  const { projectName, branchName, commit, project, branch } = snapshot;
+  return {
+    snapshot: snapshot.canRename ? snapshot : undefined,
+    label: `Flexo copy · ${commit.slice(0, 8)} · ${blocked ? 'Reopen to save' : branchName}`,
+    details: `Project ${projectName} (${project})\nBranch ${branchName} (${branch})\nCommit ${commit}`,
+    blocked,
+  };
+}
 
 const initial: WorkspaceState = {
   project: null,
@@ -112,7 +130,7 @@ export function Workbench({
   const [readySession, setReadySession] = useState<Workspace | null>(null);
   const [launcherOpen, setLauncherOpen] = useState(true);
   const [everOpened, setEverOpened] = useState(false);
-  const [origin, setOrigin] = useState('Local project');
+  const [origin, setOrigin] = useState<ProjectOrigin>('Local project');
   const launcherTrigger = useRef<HTMLButtonElement>(null);
   const handledEntry = useRef<{ session: Workspace; id: number } | null>(null);
   const resumed = useRef(false);
@@ -158,9 +176,7 @@ export function Workbench({
         return 'diagram';
       }
     }),
-    [dialog, setDialog] = useState<
-      'file' | 'project' | 'view' | 'part' | 'connection' | 'proposal' | null
-    >(null);
+    [dialog, setDialog] = useState<WorkbenchDialogKind | null>(null);
   const [proposal, setProposal] = useState<EditProposal>(),
     [focusRange, setFocusRange] = useState<{
       file: string;
@@ -540,7 +556,7 @@ export function Workbench({
   async function open(
     project: ProjectBundle,
     options: {
-      origin?: string;
+      origin?: ProjectOrigin;
       preferred?: string;
       mode?: Mode;
       unsaved?: boolean;
@@ -596,6 +612,65 @@ export function Workbench({
     const chosen = Array.from(files);
     if (!replaceAllowed()) return;
     await open(await readProjectFiles(chosen));
+  }
+  async function openFlexo(snapshot: FlexoSnapshot) {
+    if (!replaceAllowed()) return;
+    const name = snapshot.projectName.trim().slice(0, 120) || snapshot.project;
+    await open(
+      sourceProject(name, [{ name: 'generated.sysml', text: snapshot.text }]),
+      {
+        origin: flexoOrigin(snapshot),
+        unsaved: true,
+      },
+    );
+  }
+  function stageDrawingDraft(change: DrawingDraft) {
+    const session = workspace();
+    const current = session.snapshot();
+    if (
+      !active ||
+      launcherOpen ||
+      dialog !== 'drawing' ||
+      typeof origin === 'string' ||
+      origin.snapshot !== change.snapshot ||
+      origin.blocked ||
+      current.busy ||
+      !current.project ||
+      current.project !== state.project ||
+      current.unapplied
+    )
+      throw new Error(
+        'The workspace has changed. Check your drafts and reopen Edit drawing.',
+      );
+    const { file, text, start, end } = prepareDrawingDraft(
+      change,
+      current.project,
+    );
+    session.updateDraft(file, text);
+    setFile(file);
+    showSourcePanel();
+    setFocusRange({ file, start, end, focus: true });
+    setDialog(null);
+    setMessage('Prepared a local draft in generated.sysml.');
+  }
+  function savedToFlexo(commit: string, text: string) {
+    if (typeof origin === 'string' || !origin.snapshot) return;
+    // The verified text becomes the next comparison base. Local drafts, layout
+    // and undo history may have moved on while the commit was in flight.
+    const snapshot = { ...origin.snapshot, commit, text };
+    setOrigin((current) =>
+      current === origin ? flexoOrigin(snapshot) : current,
+    );
+    setMessage(
+      'Change verified on Flexo. Download the project to keep your local copy and layout.',
+    );
+  }
+  function blockFlexoSave() {
+    if (typeof origin === 'string' || !origin.snapshot) return;
+    const { snapshot } = origin;
+    setOrigin((current) =>
+      current === origin ? flexoOrigin(snapshot, true) : current,
+    );
   }
   function download() {
     downloadProject(workspace());
@@ -889,6 +964,10 @@ export function Workbench({
         'Select this element in a diagram to reveal its recorded source range.',
       );
   }
+  const drawing =
+    typeof origin !== 'string' && origin.snapshot && state.project
+      ? drawingControls(origin.snapshot, state.project, !!origin.blocked)
+      : undefined;
   function closeDialog() {
     reviewGeneration.current++;
     workspace().cancelPending();
@@ -921,6 +1000,16 @@ export function Workbench({
           }}
           onOpen={() => picker.current?.click()}
           onResume={resume}
+          flexo={
+            document.querySelector(
+              'meta[name="flexo-gateway"][content="enabled"]',
+            ) && (
+              <FlexoPicker
+                busy={state.busy || !readySession}
+                onOpen={(snapshot) => void run(() => openFlexo(snapshot))}
+              />
+            )
+          }
           projectName={state.project?.name}
           busy={state.busy || !readySession}
           error={error}
@@ -957,6 +1046,13 @@ export function Workbench({
               if (replaceAllowed()) setDialog('project');
             }}
             onOpen={() => picker.current?.click()}
+            drawing={drawing}
+            onEditDrawing={() => {
+              setError('');
+              setDialog('drawing');
+            }}
+            onSaved={savedToFlexo}
+            onBlocked={blockFlexoSave}
             onDownload={() => void run(download)}
             recovery={
               <RecoveryButton
@@ -1364,6 +1460,7 @@ export function Workbench({
       )}
       <WorkbenchDialogs
         fallbackFocus={workspaceSurface}
+        drawing={drawing}
         kind={active ? dialog : null}
         model={state.model}
         selected={element}
@@ -1391,6 +1488,7 @@ export function Workbench({
           setError('');
           setDialog('view');
         }}
+        onDrawingDraft={(change) => void run(() => stageDrawingDraft(change))}
         onReviewView={(command) => void run(() => reviewView(command))}
         onAccept={() => void run(accept)}
       />
