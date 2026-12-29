@@ -9,6 +9,7 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 - The browser uses OpenSysML 0.14.1 for model queries and SysML Toolkit 0.14.0 for source edits and language assistance. The compressor, rover and traceability examples use default subject bindings where satisfaction supplies the subject. Existing models that bind a requirement subject with `=` and also specify `satisfy … by …` now report an error. Use `default =` if the satisfaction supplies the subject, or keep the fixed binding and omit the `by` clause.
 - The development server now uses Vite 8.2.6 to address [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7).
 - Contributor checks now enforce React Hooks, complexity and function length rules through ESLint. [#64](https://github.com/Open-MBEE/sysml_view_editor/pull/64)
+- Full CI runs now split functional browser tests across four runners and run visual comparisons separately. Each job retains its own test evidence.
 - Requirements diagrams now show the link from a requirement to its subject’s type after the OpenSysML upgrade. [#62](https://github.com/Open-MBEE/sysml_view_editor/pull/62)
 - Contributors can now track changes on `develop` separately from verified sandbox deployments. The PR template includes a changelog reminder.
 
