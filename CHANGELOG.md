@@ -6,6 +6,8 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- The Flexo lab blocks stale saves before transmission and preserves unresolved edits across restarts. Imported project edits now carry a unique save ID in the commit description. Recovery requires a server that retains it.
+
 - The opt-in Flexo lab previews and checks one synthetic SysML file before creating a new project. Download the saved source of a verified branch, reopen imports after edits and verify interrupted writes on restart.
 - The local Flexo launcher opens a selected branch commit as an editable copy using read requests only. A separate disposable Drawing exercise previews and verifies repeated conditional renames, typed additions and type changes. An optional structure mode adds custom part definitions, nested parts and whole-number attributes on a compatible lab server. The optional local project library reopens verified sessions and can start with an empty root definition in a user-named package.
 - When opening a workspace tab fails, keyboard focus returns to the tab chooser after the editor finishes loading.

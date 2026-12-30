@@ -30,7 +30,12 @@ import {
 } from './flexo-import.mjs';
 import { verifyProjection } from './flexo-structure-identity.mjs';
 import { openLibrary } from './flexo-library.mjs';
-import { recoverChange, verifySuccessor } from './flexo-save-recovery.mjs';
+import {
+  recoverChange,
+  verifySuccessor,
+  receiptSuffix,
+  verifyReceipt,
+} from './flexo-save-recovery.mjs';
 import { createFlexoServer } from './serve-flexo.mjs';
 
 import { DrawingError } from './flexo-errors.mjs';
@@ -350,9 +355,15 @@ async function resolvePending(config, request, target, saved, base) {
       await request(target.root + '/commits/' + base.head)
     ).json();
     verifySuccessor(history, target, base.head, pending.commit);
+    verifyReceipt(history, pending);
     assert.equal(saved.editable, pending.text);
-  } else assert.equal(saved.tag, pending.tag);
+  } else {
+    // The original POST can still be in flight. A GET of the old head
+    // provides no evidence of rejection, even if its tag is unchanged.
+    throw unknown();
+  }
   assert.equal(base.tag, saved.tag);
+  await verifyStableBranch(target, base);
   await config.journal.finishChange(pending);
   return saved;
 }
@@ -365,8 +376,13 @@ async function resumeDrawing(config, request, saved) {
   assert.ok(config.structure || seedSource(saved.editable) === source);
   const target = projectTarget(request, project);
   const base = await target.version();
-  if (saved.version === 2 && config.imports)
+  if (saved.version === 2) {
+    assert.ok(
+      config.imports,
+      'An imported checkpoint requires import recovery',
+    );
     saved = await resolvePending(config, request, target, saved, base);
+  }
   assert.ok(
     base.tag === saved.tag && base.head === saved.commit,
     'Saved branch changed',
@@ -395,9 +411,22 @@ export function createDrawing(config) {
   return openDrawing(config);
 }
 
-async function writeOnce(target, base, plan, journal, pending) {
+export async function writeOnce(target, base, plan, journal, saved) {
+  // Avoid a known stale POST. Only the original If-Match protects the gap
+  // between this read and the actual write on the server.
+  const current = await target.version();
+  if (current.head !== base.head || current.tag !== base.tag) throw conflict();
+  const pending =
+    saved?.version === 2 ? await journal.beginChange(saved, plan) : undefined;
+  const change = pending
+    ? {
+        ...plan.change,
+        description: plan.change.description + receiptSuffix(pending),
+      }
+    : plan.change;
   try {
-    return await target.post(plan.change, base.tag);
+    const head = await target.post(change, base.tag);
+    return { head, pending };
   } catch (error) {
     // A rejected precondition is definitive. Never adopt another writer's
     // change simply because the text happens to match.
@@ -434,17 +463,20 @@ async function openDrawing(config, initialText, plan) {
   const session = drawingSession(
     before,
     async (plan, previous) => {
-      const pending =
-        config.imports && saved?.version === 2
-          ? await journal.beginChange(saved, plan)
-          : undefined;
-      const head = await writeOnce(target, base, plan, journal, pending);
+      const { head, pending } = await writeOnce(
+        target,
+        base,
+        plan,
+        journal,
+        config.imports ? saved : undefined,
+      );
       const after = await readDrawing(config, target);
       const history = await (
         await request(target.root + '/commits/' + head)
       ).json();
       assert.equal(after.commit, head);
       verifySuccessor(history, target, head, base.head);
+      if (pending) verifyReceipt(history, pending);
       const next = config.structure
         ? await verifyStructureChange(previous, plan, after)
         : await verifyChange(previous, plan, after);

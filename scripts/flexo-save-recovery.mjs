@@ -1,8 +1,23 @@
 import assert from 'node:assert/strict';
+import { uuid } from './flexo-drawing.mjs';
 import { record } from './flexo-checkpoint.mjs';
 import { readCommit } from './flexo-reader.mjs';
 import { prepareStructure, verifyStructureChange } from './flexo-structure.mjs';
 import { verifyImportSeed } from './flexo-import.mjs';
+
+// Two clients can independently submit exactly the same edit. A fresh
+// operation ID distinguishes their receipts even when every payload matches.
+export function receiptSuffix(pending) {
+  return ' [save ' + uuid(pending.attempt) + ']';
+}
+
+export function verifyReceipt(history, pending) {
+  assert.ok(
+    typeof history.description === 'string' &&
+      history.description.endsWith(receiptSuffix(pending)),
+    'Unverified save receipt',
+  );
+}
 
 export function verifySuccessor(history, target, head, last) {
   assert.ok(
@@ -37,6 +52,7 @@ export async function recoverChange(
   );
   assert.ok(base.head === current.commit && base.tag !== tag);
   verifySuccessor(history, target, base.head, commit);
+  verifyReceipt(history, pending);
   const previous = {
     ...(await readCommit(config, project, commit)),
     branch,

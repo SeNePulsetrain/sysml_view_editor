@@ -158,7 +158,10 @@ async function readPrivate(file) {
 }
 
 function validateSave(data) {
-  assert.ok(data.version === 1 && Object.keys(data).length === 8);
+  // Old pending records have no operation identity. Preserve them for manual
+  // inspection instead of attributing another writer's commit to this client.
+  assert.ok(data.version === 2 && Object.keys(data).length === 9);
+  uuid(data.attempt);
   for (const field of ['project', 'branch', 'commit', 'element'])
     uuid(data[field]);
   assert.ok(
@@ -190,7 +193,8 @@ function changeLog(dir, load) {
     const { project, branch, commit, tag } = saved;
     const { text, element, kind } = plan;
     const data = validateSave({
-      version: 1,
+      version: 2,
+      attempt: randomUUID(),
       project,
       branch,
       commit,

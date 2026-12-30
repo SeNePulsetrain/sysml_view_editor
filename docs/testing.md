@@ -169,6 +169,10 @@ Local Linux Chromium results do not establish Safari behavior. Before release, r
 
 ## Flexo exercise
 
+After building, run `node scripts/check-flexo-concurrency.mjs` only with a disposable conditional server on 127.0.0.1 port 8183, conversion on port 5182, and a lab-only `FLEXO_TOKEN`. The script creates one synthetic project and private checkpoints under `sandbox/`. It requires commit descriptions to survive read-back. It never accepts an existing project as input.
+
+The script holds two independent writers at the point of sending their conditional requests. Exactly one must commit. The losing request must receive HTTP 412 and its checkpoint must remain unchanged. A third writer confirming the old head must send no write. The next exercise reopens a checkpoint while the request is held, drops the response to a successful save, and checks that only the matching operation recovers. No retry may reach the server. These live checks are separate from the controlled HTTP failures in the browser suite.
+
 Run `npm run test:e2e -- --project=functional flexo-import.spec.ts` against a fresh build. The intercepted gateway tests cover the import controls, local errors, cancellation, one-use reviews, expiry, preservation of local work and a download tied to the selected snapshot. Run the Flexo open and save tests as well.
 
 For a real [file import](../README.md#import-a-synthetic-sysml-file), start with an empty private library. Verify that a file containing a comment or an unresolved type fails on its original line without a request. Preview a valid synthetic file, cancel and confirm that the project list is still empty. Import the file, check the selected branch and compare **Download .sysml** with the formatted preview byte for byte. Import the download under a different alias, edit only the second project and check both commits and sources after restart. Also test a model with five definitions, twelve usages and eight integer attributes over multiple pages. An additional usage or attribute must fail before creation.
