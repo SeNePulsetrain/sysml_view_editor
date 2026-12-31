@@ -385,6 +385,16 @@ async function post(
     throw new FlexoBlockedError(unknownOutcome);
   const data: unknown = await response.json().catch(() => null);
   if (!response.ok) {
+    if (
+      response.status === 409 &&
+      data &&
+      typeof data === 'object' &&
+      'code' in data &&
+      data.code === 'branch-busy'
+    )
+      throw new FlexoBlockedError(
+        'Another save is in progress on this Flexo branch. Reopen it before trying again. Your local copy is unchanged.',
+      );
     const reason =
       data && typeof data === 'object' && 'error' in data && data.error;
     const fallback =

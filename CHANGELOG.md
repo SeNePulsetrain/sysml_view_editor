@@ -6,6 +6,7 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- When a concurrent save locks the branch, the Flexo lab keeps local edits and asks the user to reopen the branch. A failed verification after a save still requires recovery.
 - The Flexo lab blocks stale saves before transmission and preserves unresolved edits across restarts. Imported project edits now carry a unique save ID in the commit description. Recovery requires a server that retains it.
 
 - The opt-in Flexo lab previews and checks one synthetic SysML file before creating a new project. Download the saved source of a verified branch, reopen imports after edits and verify interrupted writes on restart.

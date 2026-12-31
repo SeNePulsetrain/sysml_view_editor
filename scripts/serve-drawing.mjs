@@ -38,7 +38,7 @@ import {
 } from './flexo-save-recovery.mjs';
 import { createFlexoServer } from './serve-flexo.mjs';
 
-import { DrawingError } from './flexo-errors.mjs';
+import { BranchBusyError, DrawingError } from './flexo-errors.mjs';
 const conflict = () =>
   new DrawingError(
     412,
@@ -67,6 +67,7 @@ export function drawingSession(before, publish, prepare = prepareRename) {
   let state = 'ready';
   function ready() {
     if (state === 'unknown') throw unknown();
+    if (state === 'busy') throw new BranchBusyError();
     if (state === 'saving')
       throw new DrawingError(
         409,
@@ -130,6 +131,10 @@ export function drawingSession(before, publish, prepare = prepareRename) {
       state = 'ready';
       return { commit: result.commit };
     } catch (error) {
+      if (error instanceof BranchBusyError) {
+        state = 'busy';
+        throw error;
+      }
       if (error instanceof DrawingError && error.status === 412) {
         state = 'stale';
         throw conflict();
@@ -156,9 +161,10 @@ export function drawingSession(before, publish, prepare = prepareRename) {
   };
 }
 
-// A 412 during verification can follow a successful write. Only the result
-// of the conditional POST itself establishes a rejected precondition.
+// A failed read during verification can follow a successful write. Only the
+// conditional POST distinguishes a busy transaction from a stale branch.
 export function checkedResponse(response, conditionalWrite) {
+  if (conditionalWrite && response.status === 409) throw new BranchBusyError();
   if (conditionalWrite && response.status === 412) throw conflict();
   assert.ok(response.ok, 'Flexo returned HTTP ' + response.status);
   return response;
@@ -428,9 +434,12 @@ export async function writeOnce(target, base, plan, journal, saved) {
     const head = await target.post(change, base.tag);
     return { head, pending };
   } catch (error) {
-    // A rejected precondition is definitive. Never adopt another writer's
-    // change simply because the text happens to match.
-    if (pending && error instanceof DrawingError && error.status === 412)
+    // Never adopt another writer's change simply because the text matches.
+    if (
+      pending &&
+      (error instanceof BranchBusyError ||
+        (error instanceof DrawingError && error.status === 412))
+    )
       await journal.finishChange(pending);
     throw error;
   }

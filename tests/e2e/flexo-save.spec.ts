@@ -204,7 +204,7 @@ async function openDrawing(
     canExtend?: true;
     fixture?: 'frame' | 'garden';
     reviews?: Review[];
-    failure?: 'stale' | 'lost';
+    failure?: 'stale' | 'busy' | 'lost';
   } = {},
 ) {
   const { text, count, pages, name } = await flexoFixture(options.fixture);
@@ -271,6 +271,11 @@ async function openDrawing(
     expect(path).toBe('/flexo-api/commit');
     if (committed === 1 && options.failure === 'lost')
       return route.abort('connectionreset');
+    if (committed === 1 && options.failure === 'busy')
+      return route.fulfill({
+        status: 409,
+        json: { code: 'branch-busy', error: 'Concurrent write' },
+      });
     if (committed === 1 && options.failure === 'stale')
       return route.fulfill({ status: 412, json: { error: 'Branch moved' } });
     return route.fulfill({ json: { commit: commits[committed++] } });
@@ -366,8 +371,12 @@ test('Flexo refuses two simultaneous part renames before requesting a review', a
   expect(posts).toEqual([]);
 });
 
-for (const outcome of ['stale', 'lost'] as const) {
-  test(`Flexo protects both local edits after a ${outcome === 'stale' ? 'stale second commit' : 'lost second commit response'}`, async ({
+for (const [outcome, scenario, message] of [
+  ['stale', 'stale second commit', 'The Flexo branch has changed'],
+  ['busy', 'busy branch', 'Another save is in progress on this Flexo branch'],
+  ['lost', 'lost second commit response', 'The save outcome is unknown'],
+] as const) {
+  test(`Flexo protects both local edits after a ${scenario}`, async ({
     page,
   }) => {
     const { source, firstText, secondText, posts } = await openDrawing(page, {
@@ -381,11 +390,7 @@ for (const outcome of ['stale', 'lost'] as const) {
     await preview(page, second);
     const confirm = button(page, 'Confirm rename');
     await confirm.click();
-    await expect(saveDialog(page).getByRole('alert')).toContainText(
-      outcome === 'stale'
-        ? 'The Flexo branch has changed'
-        : 'The save outcome is unknown',
-    );
+    await expect(saveDialog(page).getByRole('alert')).toContainText(message);
     await expect(confirm).toBeDisabled();
     await button(page, 'Cancel').click();
     await expect(button(page, 'Save to Flexo')).toBeDisabled();
@@ -397,7 +402,7 @@ for (const outcome of ['stale', 'lost'] as const) {
     await expectPart(page, second.newName);
     const local = await downloadProject(page);
     expect(local.bundle).toEqual(before.bundle);
-    if (outcome === 'stale') {
+    if (outcome !== 'lost') {
       const choice = page.waitForEvent('filechooser');
       await button(page, 'Open').click();
       const chooser = await choice;

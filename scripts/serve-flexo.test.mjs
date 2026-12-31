@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { drawingSession } from './serve-drawing.mjs';
+import { checkedResponse, drawingSession } from './serve-drawing.mjs';
 import { createFlexoServer } from './serve-flexo.mjs';
 
 const project = '11111111-1111-4111-8111-111111111111';
@@ -124,6 +124,30 @@ test('rejects foreign origins, writes, unlisted routes and missing client header
   assert.equal(response.statusCode, 403);
   response.resume();
   assert.deepEqual(calls, []);
+});
+
+test('the gateway distinguishes branch contention from an expired ticket', async (t) => {
+  const branch = '22222222-2222-4222-8222-222222222222';
+  const base = { project, branch, commit: 'base', text: 'original' };
+  const drawing = drawingSession(
+    base,
+    async () => checkedResponse(new Response(null, { status: 409 }), true),
+    async (_, text) => ({ text }),
+  );
+  const { url } = await gateway(t, { ...drawing, name: 'Drawing' });
+  const post = (ticket) =>
+    fetch(url + '/flexo-api/commit', {
+      method: 'POST',
+      headers: { ...headers, origin: url, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket }),
+    });
+  const review = await drawing.review({ ...base, text: 'edited' });
+  const expired = await post('invalid');
+  assert.equal(expired.status, 409);
+  assert.equal((await expired.json()).code, undefined);
+  const conflict = await post(review.ticket);
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).code, 'branch-busy');
 });
 
 test('only the demo accepts same-origin JSON review and confirmation', async (t) => {

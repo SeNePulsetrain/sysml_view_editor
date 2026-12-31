@@ -1,4 +1,4 @@
-import { DrawingError } from './flexo-errors.mjs';
+import { BranchBusyError, DrawingError } from './flexo-errors.mjs';
 import { createServer } from 'node:http';
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve, extname, relative, sep } from 'node:path';
@@ -216,6 +216,11 @@ export async function createFlexoServer(config, directory = build) {
       } else await serveAsset(req.url.split('?')[0], res);
     } catch (error) {
       if (res.destroyed) return;
+      if (error instanceof BranchBusyError)
+        return send(res, error.status, {
+          code: 'branch-busy',
+          error: error.message,
+        });
       if (error instanceof DrawingError)
         return send(res, error.status, { error: error.message });
 

@@ -98,18 +98,20 @@ async function compete(directory, saved) {
     const results = await Promise.allSettled(clients.map((w) => w.confirm()));
     console.log('Concurrent commit responses', responses);
     assert.equal(posts, 2);
-    assert.equal(responses.filter((s) => s === 412).length, 1);
+    const rejection = responses.find((s) => s === 409 || s === 412);
+    assert.ok(rejection);
+    assert.equal(responses.filter((s) => s >= 200 && s < 300).length, 1);
     const index = results.findIndex((r) => r.status === 'fulfilled');
     assert.ok(index >= 0);
     const winner = clients[index],
       loser = clients[1 - index];
-    assert.equal(results[1 - index].reason.status, 412);
+    assert.equal(results[1 - index].reason.status, rejection);
     const actual = await checkout(config, saved.project, saved.branch);
     assert.equal(actual.commit, results[index].value.commit);
     assert.equal((await winner.journal.load()).editable, winner.text);
     assert.deepEqual(await loser.journal.load(), saved);
     assert.equal(await loser.journal.pendingChange(), undefined);
-    await assert.rejects(loser.confirm(), { status: 412 });
+    await assert.rejects(loser.confirm(), { status: rejection });
     console.log(
       'PASS one direct successor, unchanged losing checkpoint, replay blocked',
     );

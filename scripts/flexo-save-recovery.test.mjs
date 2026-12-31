@@ -141,7 +141,7 @@ test('only the matching save receipt allows recovery of an identical edit', asyn
 
 test('a rejected conditional POST clears its intent but a gateway failure retains it', async (t) => {
   const { journal } = await fixture(t);
-  for (const status of [412, 502]) {
+  for (const status of [409, 412, 502]) {
     const remote = {
       version: async () => version,
       post: async () => checkedResponse(new Response(null, { status }), true),

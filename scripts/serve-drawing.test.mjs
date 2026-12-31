@@ -183,25 +183,29 @@ test('an inconsistent verification result holds the session closed', async () =>
   }
 });
 
-test('only a failed conditional POST is a definite conflict', async () => {
-  for (const duringWrite of [true, false]) {
-    const session = drawingSession(
-      before,
-      async () => {
-        checkedResponse(
-          new Response(null, { status: duringWrite ? 412 : 201 }),
-          true,
-        );
-        checkedResponse(new Response(null, { status: 412 }), false);
-      },
-      prepare,
-    );
-    const { ticket } = await session.review(input);
-    const status = duringWrite ? 412 : 502;
-    await assert.rejects(session.confirm({ ticket }), { status });
-    await assert.rejects(session.review(input), { status });
-  }
-});
+for (const rejection of [409, 412]) {
+  test(`only a conditional POST rejection with ${rejection} is definitive`, async () => {
+    for (const duringWrite of [true, false]) {
+      const session = drawingSession(
+        before,
+        async () => {
+          checkedResponse(
+            new Response(null, { status: duringWrite ? rejection : 201 }),
+            true,
+          );
+          checkedResponse(new Response(null, { status: rejection }), false);
+        },
+        prepare,
+      );
+      const { ticket } = await session.review(input);
+      const status = duringWrite ? rejection : 502;
+      await assert.rejects(session.confirm({ ticket }), { status });
+      await assert.rejects(session.review(input), { status });
+      await assert.rejects(session.confirm({ ticket }), { status });
+      assert.equal(session.editableSource(before), undefined);
+    }
+  });
+}
 
 test('missing assets or an occupied port do not create a remote drawing', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'drawing-start-'));
