@@ -226,3 +226,145 @@ test('coordinates at signed zero are normalized to their JSON representation bef
   assert.equal(draft.positions.n1.y, 0);
   assert.equal(draft.moves[0].y, 0);
 });
+
+const onto = ({ review }, version) => ({ review, base, onto: version });
+const propose = (version, symbol, x, y) => ({
+  ...args,
+  version,
+  moves: [{ symbol, x, y }],
+});
+
+async function savedLayout(render = diagram) {
+  const { connect, state } = fixture(render);
+  const a = connect(),
+    b = connect(),
+    c = connect();
+  const seed = await a.review(first, signal);
+  await a.confirm(approval(seed), signal);
+  return { a, b, c, state };
+}
+
+test('rebase only disjoint moves and always require a fresh session-scoped approval', async () => {
+  const { a, b, c, state } = await savedLayout();
+  const left = await a.review(propose(1, 'n0', 1, 60), signal);
+  const right = await b.review(propose(1, 'n1', 200, 90), signal);
+  await a.confirm(approval(left), signal);
+  await assert.rejects(a.rebase(onto(right, 2), signal), /unavailable/);
+  await assert.rejects(b.confirm(approval(right), signal), /changed/);
+  await assert.rejects(b.confirm(approval(right), signal), /unavailable/);
+  await assert.rejects(b.rebase(onto(right, 3), signal), /changed/);
+  await assert.rejects(
+    b.rebase({ ...onto(right, 2), base: randomUUID() }, signal),
+    /unavailable/,
+  );
+  const fresh = await b.rebase(onto(right, 2), signal);
+  assert.notEqual(fresh.review, right.review);
+  assert.equal(fresh.transferredFrom, 1);
+  assert.equal(fresh.version, 2);
+  assert.equal(fresh.next, 3);
+  assert.deepEqual(fresh.before, left.positions);
+  assert.deepEqual(fresh.positions, {
+    n0: { x: 1, y: 60 },
+    n1: { x: 200, y: 90 },
+  });
+  assert.deepEqual(fresh.moves, right.moves);
+  assert.ok(fresh.png.length);
+  assert.equal(state.posts, 2);
+  await assert.rejects(a.confirm(approval(fresh), signal), /unavailable/);
+  await assert.rejects(b.confirm(approval(right), signal), /unavailable/);
+  const race = await c.review(propose(2, 'n0', 1, 120), signal);
+  await c.confirm(approval(race), signal);
+  await assert.rejects(b.confirm(approval(fresh), signal), /changed/);
+  const again = await b.rebase(onto(fresh, 3), signal);
+  assert.deepEqual(again.positions, {
+    n0: { x: 1, y: 120 },
+    n1: { x: 200, y: 90 },
+  });
+  assert.equal(state.posts, 3);
+  assert.equal((await b.confirm(approval(again), signal)).version, 4);
+  assert.equal(state.posts, 4);
+  await assert.rejects(b.rebase(onto(again, 5), signal), /unavailable/);
+});
+
+test('equal moves need no write and competing or overlapping moves are refused', async () => {
+  for (const [remote, reason] of [
+    [propose(1, 'n0', 400, 80), /already present/],
+    [propose(1, 'n0', 400, 120), /Conflicting moves for n0/],
+    [propose(1, 'n1', 400, 80), /overlap/],
+  ]) {
+    const { a, b, state } = await savedLayout();
+    const local = await a.review(propose(1, 'n0', 400, 80), signal);
+    await b.confirm(approval(await b.review(remote, signal)), signal);
+    await assert.rejects(a.rebase(onto(local, 2), signal), reason);
+    assert.equal(state.posts, 2);
+    assert.equal(state.blocked, false);
+  }
+});
+
+test('unpublished, nested, incomplete or changed-model layouts cannot transfer', async () => {
+  const { connect, state } = fixture();
+  const a = connect();
+  const seed = await a.review(first, signal);
+  await assert.rejects(a.rebase(onto(seed, 1), signal), /saved overview/);
+  const structure = await a.review({ ...first, kind: 'structure' }, signal);
+  await assert.rejects(a.rebase(onto(structure, 1), signal), /saved overview/);
+  await a.confirm(approval(structure), signal);
+  const nested = await a.review(
+    { ...propose(1, 'n1', 200, 70), kind: 'structure' },
+    signal,
+  );
+  await assert.rejects(a.rebase(onto(nested, 2), signal), /saved overview/);
+  assert.equal(state.posts, 1);
+  const overview = await savedLayout();
+  const old = await overview.a.review(propose(1, 'n1', 200, 70), signal);
+  const current = overview.state;
+  current.log.push({ ...current.log[1], positions: { n0: { x: 22, y: 15 } } });
+  await assert.rejects(
+    overview.a.rebase(onto(old, 2), signal),
+    /no longer match/,
+  );
+  current.head = { ...head, commit: randomUUID() };
+  await assert.rejects(overview.a.rebase(onto(old, 2), signal), /branch/);
+  assert.equal(current.posts, 1);
+});
+
+test('a layout change during rendering invalidates the candidate before issuing a fresh approval', async () => {
+  let during;
+  const { a, b, state } = await savedLayout(async (...args) => {
+    during?.();
+    return diagram(...args);
+  });
+  const old = await b.review(propose(1, 'n1', 200, 30), signal);
+  await a.confirm(
+    approval(await a.review(propose(1, 'n0', 1, 80), signal)),
+    signal,
+  );
+  during = () =>
+    state.log.push({
+      ...state.log[2],
+      positions: { n0: { x: 1, y: 120 }, n1: { x: 110, y: 2 } },
+    });
+  await assert.rejects(b.rebase(onto(old, 2), signal), /changed/);
+  assert.equal(state.posts, 2);
+  assert.equal(state.blocked, false);
+});
+
+test('never replay a transferred layout after an uncertain acknowledgement', async () => {
+  const { a, b, state } = await savedLayout();
+  const old = await b.review(propose(1, 'n1', 200, 60), signal);
+  await a.confirm(
+    approval(await a.review(propose(1, 'n0', 1, 80), signal)),
+    signal,
+  );
+  const merged = await b.rebase(onto(old, 2), signal);
+  state.drop = true;
+  await assert.rejects(b.confirm(approval(merged), signal), /Do not retry/);
+  assert.equal(state.blocked, true);
+  await assert.rejects(b.confirm(approval(merged), signal), /unavailable/);
+  await assert.rejects(b.rebase(onto(merged, 3), signal), /unavailable/);
+  assert.equal(state.posts, 3);
+  assert.deepEqual(
+    (await a.read('read_view', args, signal)).positions,
+    merged.positions,
+  );
+});

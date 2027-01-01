@@ -10,6 +10,7 @@ import {
   layoutDefinition,
   readLayoutKey,
 } from '../src/lib/workbench/entry/shared-view.ts';
+import { transferLayout } from '../src/lib/workbench/entry/layout-transfer.ts';
 import { PointSchema } from '../src/lib/workspace/views/presentation-schema.ts';
 import {
   LabError,
@@ -28,18 +29,16 @@ const choice = {
   kind: Type.Union([Type.Literal('structure'), Type.Literal('overview')]),
 };
 const version = Type.Integer({ minimum: 0, maximum: 999999999999999 });
-const selection = object({
-  ...choice,
-  version: Type.Optional(
-    Type.Integer({ minimum: 1, maximum: 999999999999999 }),
-  ),
-});
+const savedVersion = Type.Integer({ minimum: 1, maximum: 999999999999999 });
+const selection = object({ ...choice, version: Type.Optional(savedVersion) });
 const move = object({
   symbol: Type.String({ pattern: '^n[0-9]{1,6}$' }),
   ...PointSchema.properties,
 });
 const staleLayout =
   'The layout or model changed. Read the current view and request a new review.';
+const missing =
+  'That layout review is unavailable in this session. Request a new review.';
 
 export const readViews = [
   [
@@ -63,6 +62,15 @@ export const writeViews = [
       version,
       moves: Type.Array(move, { maxItems: 64 }),
       arrange: Type.Optional(Type.Literal('separate-overlaps')),
+    }),
+  ],
+  [
+    'rebase_layout',
+    'Review pending moves again on a newer saved overview of the same model. Use the original review and base commit, and the latest layout version as onto. Examine the new PNG before any separate approval. Version zero and structure layouts are unsupported.',
+    object({
+      base: uuid,
+      review: uuid,
+      onto: savedVersion,
     }),
   ],
   [
@@ -207,6 +215,36 @@ export function viewSession(client, current, block, render = renderView) {
       ...(await draw(render, spec, presentation, label, signal)),
     };
   }
+  function requireReview({ review, base }) {
+    requireLab(
+      pending &&
+        pending.review === review &&
+        pending.expires > Date.now() &&
+        pending.spec.key.commit === base,
+      missing,
+    );
+    return pending;
+  }
+  function stage(spec, { presentation, image, ...proposal }, signal) {
+    signal.throwIfAborted();
+    const review = randomUUID();
+    pending = {
+      review,
+      spec,
+      presentation,
+      expires: Date.now() + 300000,
+      consumed: false,
+    };
+    return {
+      ...metadata(spec),
+      ...image,
+      ...proposal,
+      review,
+      base: spec.key.commit,
+      next: spec.revision.version + 1,
+      before: spec.revision.presentation?.positions ?? null,
+    };
+  }
   async function review(args, signal) {
     requireLab(
       !args.arrange || (args.kind === 'overview' && args.moves.length === 0),
@@ -214,42 +252,73 @@ export function viewSession(client, current, block, render = renderView) {
     );
     const spec = await load(args, signal);
     requireLab(args.version === spec.revision.version, staleLayout);
-    const { presentation, image, ...proposal } = await preview(
-      render,
-      spec,
-      args,
-      signal,
-    );
-    signal.throwIfAborted();
-    const review = randomUUID();
-    pending = { review, spec, presentation, expires: Date.now() + 300000 };
-    return {
-      ...metadata(spec),
-      ...image,
-      ...proposal,
-      review,
-      base: args.base,
-      next: args.version + 1,
-      before: spec.revision.presentation?.positions ?? null,
-    };
+    return stage(spec, await preview(render, spec, args, signal), signal);
   }
-  async function confirm({ review, base, version }, signal) {
-    requireLab(
-      pending &&
-        pending.review === review &&
-        pending.expires > Date.now() &&
-        pending.spec.key.commit === base &&
-        pending.spec.revision.version === version,
-      'That layout review is unavailable in this session. Request a new review.',
-    );
-    const { spec, presentation } = pending;
-    pending = undefined;
-    const latest = await load({ ...spec.key, base }, signal);
+
+  async function unchanged(spec, signal) {
+    const latest = await load({ ...spec.key, base: spec.key.commit }, signal);
     requireLab(
       isDeepStrictEqual(spec.revision, latest.revision) &&
         latest.sourceHash === spec.sourceHash,
       staleLayout,
     );
+  }
+  async function rebase(args, signal) {
+    const item = requireReview(args);
+    const original = item.spec.revision;
+    requireLab(
+      original.version > 0 && original.kind === 'overview',
+      'Only saved overview layouts support transfer.',
+    );
+    requireLab(args.onto > original.version, staleLayout);
+    const latest = await load({ ...item.spec.key, base: args.base }, signal);
+    requireLab(latest.revision.version === args.onto, staleLayout);
+    const transfer = transferLayout(
+      original,
+      item.presentation,
+      latest.revision,
+    );
+    requireLab(
+      transfer.kind !== 'same',
+      'Those layout changes are already present.',
+    );
+    if (transfer.kind === 'conflict')
+      throw new LabError(
+        'Conflicting moves for ' +
+          transfer.symbols.join(', ') +
+          '. Review these symbols manually.',
+      );
+    requireLab(
+      transfer.kind === 'independent',
+      'The saved layout and reviewed symbols no longer match.',
+    );
+    const moves = Object.entries(transfer.presentation.positions)
+      .filter(
+        ([symbol, position]) =>
+          !isDeepStrictEqual(
+            position,
+            latest.revision.presentation.positions[symbol],
+          ),
+      )
+      .map(([symbol, position]) => ({ symbol, ...position }));
+    const draft = await preview(render, latest, { moves }, signal);
+    await unchanged(latest, signal);
+    return stage(
+      latest,
+      { ...draft, transferredFrom: original.version },
+      signal,
+    );
+  }
+  async function confirm({ review, base, version }, signal) {
+    const item = requireReview({ review, base });
+    requireLab(
+      !item.consumed && item.spec.revision.version === version,
+      missing,
+    );
+    const { spec, presentation } = item;
+    // A stale approval may describe a later rebase, never another POST.
+    item.consumed = true;
+    await unchanged(spec, signal);
     let response;
     try {
       response = await client.layout(spec.key, signal, undefined, {
@@ -264,13 +333,15 @@ export function viewSession(client, current, block, render = renderView) {
         throw new Error();
       const result = await load({ ...spec.key, base }, signal);
       if (!isDeepStrictEqual(result.revision, saved)) throw new Error();
+      pending = undefined;
       return metadata(result);
     } catch (error) {
       if (!response && error instanceof LabError && error.message === stale)
         throw new LabError(staleLayout);
+      pending = undefined;
       block();
       throw new LabError(unknown);
     }
   }
-  return { read, review, confirm };
+  return { read, review, rebase, confirm };
 }

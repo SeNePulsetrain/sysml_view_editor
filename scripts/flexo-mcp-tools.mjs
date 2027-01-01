@@ -198,6 +198,7 @@ function session(client, alias) {
       return layouts.read(tool, args, signal);
     requireLab(!blocked, unknown);
     if (tool === 'review_layout') return layouts.review(args, signal);
+    if (tool === 'rebase_layout') return layouts.rebase(args, signal);
     if (tool === 'save_layout') return layouts.confirm(args, signal);
     if (tool === 'commit_change') return confirm(args, signal);
     if (tool === 'rebase_change') {

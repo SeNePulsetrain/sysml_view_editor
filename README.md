@@ -341,6 +341,8 @@ Set `FLEXO_SHARED_VIEWS=1` on the import gateway. Select a branch in **Open from
 
 The gateway stores immutable position revisions under `sandbox/drawing-views/`, keyed by project, branch, model commit, definition and diagram type. They are separate from Flexo model commits. Back up this directory with the private library. Other gateways need access to the same storage and hard-link support to see these revisions. Earlier revisions can be opened and saved as a new layout. When a peer saves first, keep your copy and reopen the view before deciding how to proceed.
 
+If two people move different symbols in the same saved overview, the second save stops. Choose **Compare moves**, then **Open combined layout** to inspect both sets of positions locally. Save and confirm again only after checking the diagram for overlaps. Competing moves on the same symbol require a decision. A first automatic layout, a deliberately opened older layout, a changed model or a nested structure cannot be combined this way.
+
 On a new model commit with no saved layout, choose **Check earlier model layouts**. The editor looks back up to four verified changes and replays source reconciliation from the nearest saved layout in a separate workspace. It shows the number of retained positions. Inspect the result, including automatically placed symbols, before choosing whether to save. A symbol number alone cannot establish that its declaration survived an edit.
 
 ### Connect local clients over MCP
@@ -358,6 +360,8 @@ The optional view tools require the shared view setting, a matching editor build
 2. With writes enabled, call `review_change` with that base and, for example, `kind="value"`, `owner="Plot"`, `name="width"` and `value="9"`. Check the proposed delta. For an eligible reversal use `review_revert` with the original commit and its history page.
 3. After approval, call `commit_change` once with the review ID, base and `confirm=true`. Read the new commit. If the branch moved, read the new head and use `rebase_change` with the review ID and the new head as `onto` to review an independent edit again. Resolve competing edits explicitly. After an uncertain response inspect the server before doing anything else.
 4. For a diagram, supply the base, owner and `kind="structure"` or `"overview"` to `read_view` or `render_view`. Inspect the PNG and symbol coordinates. Pass the current layout `version` and absolute moves to `review_layout`. For an overview, empty moves with `arrange="separate-overlaps"` propose a new arrangement. Inspect remaining label and line warnings. Only `save_layout` with the review ID, base, version and explicit confirmation appends a layout.
+
+When an overview review is stale, use `rebase_layout` with that review ID, the unchanged model base and the current layout version as `onto`. Inspect the combined PNG and obtain a fresh approval before saving. To exercise this with three processes and a local layout store, run `node scripts/check-flexo-mcp-layout-transfer.mjs`.
 
 Run `node scripts/check-flexo-mcp-render.mjs` after building for a local rendering check. To exercise writes in the isolated lab, supply the gateway environment and run `node scripts/check-flexo-mcp.mjs --create-synthetic-project --enable-views`. Use `--with-editor` in place of `--enable-views` to exercise a browser and MCP clients together. Each live exercise creates a disposable server project and real commits. It never needs a production model.
 

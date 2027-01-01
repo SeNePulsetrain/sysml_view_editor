@@ -39,7 +39,7 @@ async function seed(port) {
   return send('confirm', { ticket });
 }
 
-function connect(port, views) {
+export function connectMcpProbe(port, views) {
   const env = {};
   if (views)
     for (const key of [
@@ -100,7 +100,7 @@ function connect(port, views) {
       return;
     }
     assert.ok(!reply.result.isError);
-    if (name === 'render_view' || name === 'review_layout') {
+    if (['render_view', 'review_layout', 'rebase_layout'].includes(name)) {
       const image = reply.result.content[1];
       assert.equal(image.type, 'image');
       assert.equal(image.mimeType, 'image/png');
@@ -237,8 +237,8 @@ async function run(flag) {
   const clients = [];
   try {
     const { project, branch, commit } = await seed(port);
-    clients.push(connect(port, views));
-    clients.push(connect(port, views));
+    clients.push(connectMcpProbe(port, views));
+    clients.push(connectMcpProbe(port, views));
     const [a, b] = clients.map((client) => client.call);
     let latest;
     if (editor) {

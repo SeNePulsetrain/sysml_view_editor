@@ -6,6 +6,7 @@ import {
   downloadProject,
   moveNode,
   nodePosition,
+  diagramSymbol,
   fillSource,
 } from './support';
 import type { ViewPresentation } from '../../src/lib/workspace/views';
@@ -34,6 +35,7 @@ async function access(
   page: Page,
   revisions: ViewPresentation[],
   previous?: { after: string; prior: unknown },
+  overview = false,
 ) {
   const posts: string[] = [];
   await page.route('**/app', async (route) => {
@@ -71,7 +73,14 @@ async function access(
           canShareViews: true,
         },
       });
-    expect(path.startsWith(viewPath)).toBe(true);
+    if (overview && path === viewPath)
+      return route.fulfill({
+        json: { ...key, latest: 0, version: 0, presentation: null },
+      });
+    const url = overview
+      ? viewPath.replace('/structure', '/overview')
+      : viewPath;
+    expect(path.startsWith(url)).toBe(true);
     if (previous && path === viewPath + '/prior')
       return route.fulfill({ json: previous.prior });
     if (request.method() === 'POST') {
@@ -85,12 +94,11 @@ async function access(
       revisions.push(body.presentation);
     }
     const version =
-      path === viewPath
-        ? revisions.length
-        : Number(path.slice(viewPath.length + 1));
+      path === url ? revisions.length : Number(path.slice(url.length + 1));
     return route.fulfill({
       json: {
         ...key,
+        kind: overview ? 'overview' : 'structure',
         latest: revisions.length,
         version,
         presentation: revisions[version - 1] ?? null,
@@ -115,6 +123,16 @@ async function access(
   });
   await picker.getByText('Shared views', { exact: true }).click();
   if (previous) return posts;
+  if (overview) {
+    await picker
+      .getByRole('combobox', { name: 'Diagram', exact: true })
+      .selectOption('overview');
+    await button(page, 'Open shared view').click();
+    await expect(
+      page.getByRole('region', { name: 'Diagram', exact: true }),
+    ).toContainText('apple');
+    return posts;
+  }
   await button(page, 'Open shared view').click();
   await expect(
     page.getByRole('group', { name: 'part def Orchard::Plot', exact: true }),
@@ -293,4 +311,71 @@ test('The previous layout can seed a later commit only after verified reconcilia
   expect(versions).toHaveLength(1);
   expect(versions[0]!.sourceHash).not.toEqual(first.sourceHash);
   expect((await downloadProject(page)).bundle.documents[0]?.text).toBe(after);
+});
+
+test('Review independent overview moves after a layout conflict without a silent retry', async ({
+  page,
+}) => {
+  const versions: ViewPresentation[] = [];
+  const posts = await access(page, versions, undefined, true);
+  async function save() {
+    await button(page, 'Save layout').click();
+    await button(page, 'Confirm layout').click();
+  }
+  await save();
+  const dialog = page.getByRole('dialog', { name: 'Save layout', exact: true });
+  await expect(dialog).toBeHidden();
+  const base = versions[0]!;
+  const [ours, theirs] = Object.keys(base.positions) as [string, string];
+  expect(ours).not.toBe(theirs);
+  const local = await moveNode(page, diagramSymbol(page, ours), {
+    x: 36,
+    y: 15,
+  });
+  const exact = (await downloadProject(page)).bundle.presentations[
+    'SharedViews::overview'
+  ]!.positions[ours];
+  expect(exact).toBeDefined();
+  const other = {
+    ...base.positions[theirs]!,
+    x: base.positions[theirs]!.x + 40,
+  };
+  versions.push({ ...base, positions: { ...base.positions, [theirs]: other } });
+  await save();
+  await expect(dialog.getByRole('alert')).toContainText('may have changed');
+  await expect(button(page, 'Compare moves')).toBeEnabled({ timeout: 5000 });
+  await button(page, 'Compare moves').click();
+  await button(page, 'Open combined layout').click();
+  await expect(dialog).toBeHidden();
+  await expect
+    .poll(() => nodePosition(diagramSymbol(page, ours)))
+    .toEqual(local);
+  await expect
+    .poll(() => nodePosition(diagramSymbol(page, theirs)))
+    .toEqual(other);
+  expect(versions).toHaveLength(2);
+  expect(posts).toHaveLength(2);
+  await save();
+  await expect(dialog).toBeHidden();
+  expect(versions[2]!.positions).toEqual({
+    ...base.positions,
+    [ours]: exact,
+    [theirs]: other,
+  });
+  await moveNode(page, diagramSymbol(page, ours), { x: -25, y: 10 });
+  const before = await downloadProject(page);
+  const last = versions[2]!;
+  versions.push({
+    ...last,
+    positions: { ...last.positions, [ours]: { x: local.x + 19, y: local.y } },
+  });
+  await save();
+  await button(page, 'Compare moves').click();
+  await expect(dialog).toContainText('same symbol');
+  await expect(button(page, 'Open combined layout')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  expect((await downloadProject(page)).bundle).toEqual(before.bundle);
+  expect(posts).toEqual(
+    Array(4).fill(viewPath.replace('/structure', '/overview')),
+  );
 });

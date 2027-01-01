@@ -159,6 +159,7 @@ export function Workbench({
   const [readySession, setReadySession] = useState<Workspace | null>(null);
   const [launcherOpen, setLauncherOpen] = useState(true);
   const [everOpened, setEverOpened] = useState(false);
+  const [layoutEpoch, setLayoutEpoch] = useState(0);
   const layoutRef =
     useRef<() => ViewPresentation['positions'] | undefined>(null);
   const [origin, setOrigin] = useState<ProjectOrigin>('Local project');
@@ -1144,6 +1145,24 @@ export function Workbench({
                   shared={shared}
                   state={state}
                   positions={() => layoutRef.current?.()}
+                  onStage={(latest, combined) => {
+                    const session = workspace();
+                    if (session.snapshot().project !== state.project)
+                      throw new Error();
+                    session.moveSymbols(combined.positions);
+                    setOrigin(
+                      viewOrigin({
+                        snapshot: shared.snapshot,
+                        revision: latest,
+                      }),
+                    );
+                    setLayoutEpoch((value) => value + 1);
+                    setMessage(
+                      'Updated local positions from layout ' +
+                        latest.version +
+                        '. Check the overview before saving.',
+                    );
+                  }}
                   onSaved={(revision) => {
                     setOrigin((current) =>
                       current === origin
@@ -1491,7 +1510,13 @@ export function Workbench({
                       selectedSymbol={selectedCorrespondence?.symbol}
                       busy={state.busy}
                       layoutMode={mode}
-                      key={(diagramIdentity ?? 'none') + ':' + state.revision}
+                      key={
+                        (diagramIdentity ?? 'none') +
+                        ':' +
+                        state.revision +
+                        ':' +
+                        layoutEpoch
+                      }
                       view={displayedView}
                       exploration={state.exploration?.request}
                       elements={state.model?.elements ?? []}

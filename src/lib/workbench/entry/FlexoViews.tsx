@@ -13,9 +13,11 @@ import { parseStructure } from './drawing-source';
 import type { FlexoSnapshot } from './flexo-client';
 import {
   exchangeLayout,
+  LayoutConflict,
   captureLayout,
   type SharedView,
 } from './flexo-layout-client';
+import { CompareMoves, type StageLayout } from './CompareMoves';
 import type { LayoutKey, LayoutRevision } from './shared-view';
 
 type PickerProps = {
@@ -168,18 +170,27 @@ type SaveProps = {
   state: WorkspaceState;
   positions: () => ViewPresentation['positions'] | undefined;
   onSaved: (revision: LayoutRevision) => void;
+  onStage: StageLayout;
 };
 
-export function SaveLayout({ shared, state, positions, onSaved }: SaveProps) {
+export function SaveLayout({
+  shared,
+  state,
+  positions,
+  onSaved,
+  onStage,
+}: SaveProps) {
   const { snapshot, revision } = shared;
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [preview, setPreview] = useState<ViewPresentation>();
   const request = useRef<AbortController | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => () => request.current?.abort(), []);
   function prepare() {
+    setConflict(false);
     setError('');
     setPreview(undefined);
     setOpen(true);
@@ -209,7 +220,10 @@ export function SaveLayout({ shared, state, positions, onSaved }: SaveProps) {
         setOpen(false);
       }
     } catch (reason) {
-      if (!controller.signal.aborted) setError((reason as Error).message);
+      if (!controller.signal.aborted) {
+        setError((reason as Error).message);
+        setConflict(reason instanceof LayoutConflict);
+      }
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setSaving(false);
@@ -244,7 +258,7 @@ export function SaveLayout({ shared, state, positions, onSaved }: SaveProps) {
           <p>
             Branch {snapshot.branchName} · commit {snapshot.commit.slice(0, 8)}
           </p>
-          {preview && (
+          {preview && !error && (
             <>
               <p>
                 Share {Object.keys(preview.positions).length} symbol positions
@@ -260,6 +274,19 @@ export function SaveLayout({ shared, state, positions, onSaved }: SaveProps) {
             </>
           )}
           {error && <p role="alert">{error}</p>}
+          {conflict && preview && open && (
+            <CompareMoves
+              shared={shared}
+              preview={preview}
+              onStage={(latest, combined) => {
+                const now = captureLayout(shared, state, positions());
+                if (JSON.stringify(now) !== JSON.stringify(preview))
+                  throw new Error();
+                onStage(latest, combined);
+                setOpen(false);
+              }}
+            />
+          )}
           <div className="dialog-actions">
             <Button
               variant="outline"

@@ -6,6 +6,7 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Combine independent moves in a shared overview after a conflicting save. Both the editor and MCP require a new review before publication.
 - Compare verified Flexo import revisions and stage eligible reversals as new changes. Preserve independent work when a peer saves before review.
 - Share versioned diagram positions on the opt-in lab gateway. Check retained positions across model changes before saving a new layout.
 - Read a synthetic Flexo import through MCP and optionally review and confirm model edits or layout changes. [Collaboration lab](README.md#work-together-on-an-imported-lab-model)

@@ -15,6 +15,8 @@ export type SharedView = {
   revision: LayoutRevision;
   retained?: ViewPresentation;
 };
+export class LayoutConflict extends Error {}
+
 type Update = { base: number; presentation: ViewPresentation };
 
 export function layoutPath({
@@ -60,7 +62,7 @@ export async function exchangeLayout(
     throw new Error(failed);
   });
   if (response.status === 409)
-    throw new Error(
+    throw new LayoutConflict(
       'The saved layout or model may have changed. Download your project and reopen Shared views.',
     );
   if (!response.ok) throw new Error(failed);
