@@ -517,3 +517,35 @@ function followMember(
     newType: edit.kind === 'rename' ? other.newType : edit.newType,
   };
 }
+
+// Bound the history work per request. Each step needs two projections and
+// an independent graph check before it can become the next comparison base.
+export const maxTransferSteps = 4;
+
+export function transferSequence(
+  base: string,
+  local: string,
+  steps: readonly string[],
+): Transfer | undefined {
+  if (!steps.length || steps.length > maxTransferSteps) return;
+  let proposal: Transfer | undefined;
+  let previous = base;
+  for (const current of steps) {
+    // Once another writer made the same edit there is nothing to replay.
+    // A later edit may have superseded it. Offer only the verified head.
+    if (proposal?.kind === 'same') return;
+    const candidate: Transfer | undefined = transferChange(
+      previous,
+      proposal?.text ?? local,
+      current,
+    );
+    if (!candidate) return;
+    const conflict =
+      proposal?.kind === 'conflict' && candidate.kind === 'independent';
+    proposal = conflict
+      ? { kind: 'conflict', text: candidate.text }
+      : candidate;
+    previous = current;
+  }
+  return proposal;
+}

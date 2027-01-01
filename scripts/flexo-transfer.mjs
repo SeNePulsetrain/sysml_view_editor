@@ -3,7 +3,8 @@ import {
   maxDefinitions,
   maxParts,
   maxAttributes,
-  transferChange,
+  maxTransferSteps,
+  transferSequence,
 } from '../src/lib/workbench/entry/drawing-source.ts';
 import { checkedStructure } from './flexo-structure-identity.mjs';
 import { prepareStructure, verifyStructureChange } from './flexo-structure.mjs';
@@ -53,6 +54,27 @@ export function editableSource(elements) {
   return result;
 }
 
+async function verifySteps(before, current, history, read, converter) {
+  assert.ok(history.length > 0 && history.length <= maxTransferSteps);
+  const seen = new Set([before.commit]);
+  let next = before;
+  const intermediate = [];
+  for (const item of history) {
+    const last = item === history.at(-1);
+    const commit = last ? current.commit : item['@id'];
+    assert.ok(!seen.has(commit), 'Repeated commit');
+    seen.add(commit);
+    verifySuccessor(item, before, commit, next.commit);
+    const snapshot = last ? current : await read(commit);
+    assert.equal(snapshot.commit, commit);
+    const text = editableSource(snapshot.elements);
+    const remotePlan = await prepareStructure(next, text, converter);
+    next = await verifyStructureChange(next, remotePlan, snapshot);
+    if (!last) intermediate.push({ commit, text });
+  }
+  return { next, intermediate };
+}
+
 export async function previewTransfer(
   before,
   rejected,
@@ -61,6 +83,7 @@ export async function previewTransfer(
   current,
   history,
   converter,
+  read,
 ) {
   assert.ok(
     before.commit === base.head &&
@@ -70,14 +93,17 @@ export async function previewTransfer(
       current.project === before.project,
     'Branch mismatch',
   );
-  verifySuccessor(history, before, version.head, base.head);
-  const text = editableSource(current.elements);
-  const remotePlan = await prepareStructure(before, text, converter);
-  const next = await verifyStructureChange(before, remotePlan, current);
-  const transfer = transferChange(
+  const { next, intermediate } = await verifySteps(
+    before,
+    current,
+    history,
+    read,
+    converter,
+  );
+  const transfer = transferSequence(
     before.editable ?? before.text,
     rejected.text,
-    text,
+    [...intermediate.map((step) => step.text), next.editable],
   );
   if (transfer && transfer.kind !== 'same') {
     const replay = await prepareStructure(next, transfer.text, converter);
@@ -86,5 +112,5 @@ export async function previewTransfer(
       'The transferred change targets a different element',
     );
   }
-  return { next, transfer };
+  return { next, transfer, intermediate };
 }

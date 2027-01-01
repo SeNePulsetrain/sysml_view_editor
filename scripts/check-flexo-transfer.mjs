@@ -67,7 +67,7 @@ async function run() {
       base,
       version,
       after,
-      history,
+      [history],
       localConverter,
     );
   }
@@ -167,5 +167,70 @@ async function run() {
   modified.elements[0].extra = 'unexpected';
   await assert.rejects(review(rejected, modified), /complete Flexo projection/);
   console.log('PASS changed element identity and hidden field refused');
+  await checkHistory(before, await prepare(rename('pear')));
+}
+async function checkHistory(before, localRename) {
+  const paths = [before];
+  const commits = [];
+  for (const [index, text] of [
+    rename('plum')(seed),
+    rename('plum')(retype(seed)),
+    value(11)(rename('plum')(retype(seed))),
+    value(11)(rename('cherry')(retype(seed))),
+  ].entries()) {
+    const last = paths.at(-1);
+    const plan = await prepareStructure(last, text, localConverter);
+    const commit = id(index + 4);
+    paths.push({
+      ...snapshot(plan, commit),
+      editable: text,
+      originalNames: plan.originals,
+    });
+    commits.push({
+      ...history,
+      '@id': commit,
+      previousCommit: { '@id': last.commit },
+    });
+  }
+  const last = paths.at(-1);
+  const load = async (commit) => paths.find((item) => item.commit === commit);
+  const multiple = async (read) =>
+    previewTransfer(
+      before,
+      localRename,
+      base,
+      { ...version, head: last.commit },
+      last,
+      commits,
+      localConverter,
+      read,
+    );
+  const full = await multiple(load);
+  assert.deepEqual(full.transfer, {
+    kind: 'conflict',
+    text: value(11)(rename('pear')(retype(seed))),
+  });
+  assert.deepEqual(
+    full.intermediate,
+    paths
+      .slice(1, -1)
+      .map(({ commit, editable }) => ({ commit, text: editable })),
+  );
+  assert.equal(full.next.editable, last.editable);
+  await assert.rejects(
+    multiple(async (commit) => {
+      const snapshot = structuredClone(await load(commit));
+      if (commit === paths[2].commit) snapshot.elements[0].extra = 'unexpected';
+      return snapshot;
+    }),
+    /complete Flexo projection/,
+  );
+  await assert.rejects(
+    multiple(async () => last),
+    /equal/,
+  );
+  console.log(
+    'PASS four verified changes, competing names and intermediate tampering',
+  );
 }
 if (import.meta.main) await run();

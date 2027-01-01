@@ -54,12 +54,12 @@ function SourcePane({
 function Comparison({
   base,
   current,
-  verified,
+  steps,
   local,
 }: {
   base: FlexoSnapshot;
   current: FlexoSnapshot;
-  verified: boolean;
+  steps: number;
   local: string;
 }) {
   const [full, setFull] = useState(false);
@@ -71,7 +71,8 @@ function Comparison({
   return (
     <>
       <p role="status">
-        {verified ? 'Compared with the verified editable source. ' : ''}
+        {steps > 0 ? 'Compared with the verified editable source. ' : ''}
+        {steps > 1 ? `Checked ${steps} commits. ` : ''}
         {base.commit === current.commit
           ? 'Flexo is still at the base commit. '
           : ''}
@@ -175,7 +176,7 @@ export function FlexoComparison({
           <Comparison
             base={base}
             current={load.preview?.snapshot ?? load.current}
-            verified={!!load.preview}
+            steps={load.preview?.steps ?? 0}
             local={local}
           />
           {resolution && base.commit !== load.current.commit && (

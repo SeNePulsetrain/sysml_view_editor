@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { branchVersion, uuid } from './flexo-drawing.mjs';
-import { checkout, readNotation } from './flexo-reader.mjs';
+import { checkout, readCommit, readNotation } from './flexo-reader.mjs';
 import { drawing as source, prepareRename } from './flexo-rename.mjs';
 import {
   checkpoint,
@@ -36,6 +36,7 @@ import {
   receiptSuffix,
   verifyReceipt,
 } from './flexo-save-recovery.mjs';
+import { readTransferHistory } from './flexo-transfer-history.mjs';
 import { previewTransfer } from './flexo-transfer.mjs';
 import { transferSession } from './flexo-transfer-session.mjs';
 import { createFlexoServer } from './serve-flexo.mjs';
@@ -499,9 +500,11 @@ async function openDrawing(config, initialText, plan) {
         if (saved.version === 2)
           assert.equal(await journal.pendingChange(), undefined);
         const current = await readDrawing(config, target);
-        const history = await (
-          await request(target.root + '/commits/' + version.head)
-        ).json();
+        const history = await readTransferHistory(
+          previous,
+          version.head,
+          async (id) => (await request(target.root + '/commits/' + id)).json(),
+        );
         const proposal = await previewTransfer(
           previous,
           rejected,
@@ -510,6 +513,10 @@ async function openDrawing(config, initialText, plan) {
           current,
           history,
           config.converter,
+          async (id) => ({
+            ...(await readCommit(config, target.project, id)),
+            branch: target.branch,
+          }),
         );
         await verifyStableBranch(target, version);
         return { ...proposal, version };

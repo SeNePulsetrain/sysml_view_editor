@@ -1257,14 +1257,15 @@ test('Flexo structure starts from an empty Garden root and owns the first qualif
 });
 async function rejectedTransfer(
   page: Page,
-  mode: 'conflict' | 'independent' | 'same',
+  mode: 'conflict' | 'independent' | 'same' | 'successive',
   fail = false,
 ) {
   const change: Review = { ...first, kind: 'rename', owner: 'Canvas' };
   const next = {
     ...change,
     commit: firstCommit,
-    oldName: mode === 'conflict' ? 'remoteMark' : 'mark',
+    oldName:
+      mode === 'conflict' || mode === 'successive' ? 'remoteMark' : 'mark',
   };
   const { text, firstText, source, posts } = await openDrawing(page, {
     canAppend: true,
@@ -1273,15 +1274,22 @@ async function rejectedTransfer(
     canResolve: true,
     reviews: [change, next],
   });
-  const remote =
-    mode === 'same'
-      ? firstText
-      : mode === 'conflict'
-        ? text.replace('part mark :', 'part remoteMark :')
-        : text.replace('part label :', 'part remoteLabel :');
+  const competing = text.replace('part mark :', 'part remoteMark :');
+  const intermediate =
+    mode === 'successive'
+      ? [{ commit: thirdCommit, text: competing }]
+      : undefined;
+  const relabel = (s: string) =>
+    s.replace('part label :', 'part remoteLabel :');
+  const remote = {
+    same: firstText,
+    conflict: competing,
+    independent: relabel(text),
+    successive: relabel(competing),
+  }[mode];
   const result =
-    mode === 'independent'
-      ? firstText.replace('part label :', 'part remoteLabel :')
+    mode === 'independent' || mode === 'successive'
+      ? relabel(firstText)
       : firstText;
   const ticket = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
   const current = { project, branch, commit: firstCommit };
@@ -1322,7 +1330,11 @@ async function rejectedTransfer(
           notation,
           text: remote,
           local: firstText,
-          transfer: { kind: mode, text: result },
+          intermediate,
+          transfer: {
+            kind: mode === 'successive' ? 'conflict' : mode,
+            text: result,
+          },
         },
       });
     }
@@ -1437,6 +1449,45 @@ test('transfer stays available after Escape and requires another comparison befo
   expect(posts).toHaveLength(2);
   await preview(page, next);
   expect(posts.at(-1)).toEqual(reviewPost(firstCommit, firstText));
+  await confirmSave(page, secondCommit);
+  expect(posts.at(-1)).toEqual(commitPost(1));
+});
+test('transfer keeps an early conflict visible after a later independent commit and preserves source history', async ({
+  page,
+}) => {
+  const { source, result, firstText, posts, next } = await rejectedTransfer(
+    page,
+    'successive',
+  );
+  await expect(saveDialog(page)).toContainText('Checked 2 commits.');
+  await expect(saveDialog(page)).toContainText('same field');
+  await saveDialog(page)
+    .getByText('Preview with my change', { exact: true })
+    .click();
+  await expect(
+    saveDialog(page).getByText('Preview with my change', { exact: true }),
+  ).toBeVisible();
+  await button(page, 'Keep my change').click();
+  await expect(source).toHaveSource(result);
+  const staged = await downloadProject(page);
+  expect(staged.bundle.documents).toEqual([
+    { name: 'generated.sysml', text: firstText },
+  ]);
+  expect(staged.bundle.drafts).toEqual([
+    { name: 'generated.sysml', text: result },
+  ]);
+  await button(page, 'Apply source').click();
+  await expectPart(page, 'remoteLabel');
+  await button(page, 'Undo source').click();
+  await expect(source).toHaveSource(firstText);
+  await expectPart(page, 'label');
+  await button(page, 'Redo source').click();
+  await expect(source).toHaveSource(result);
+  await expectPart(page, 'remoteLabel');
+  await expectPart(page, 'pointMarker');
+  expect(posts).toHaveLength(2);
+  await preview(page, next);
+  expect(posts.at(-1)).toEqual(reviewPost(firstCommit, result));
   await confirmSave(page, secondCommit);
   expect(posts.at(-1)).toEqual(commitPost(1));
 });

@@ -127,3 +127,36 @@ test('a stale or mismatched acceptance never signals success or retries', async 
     expect(call).toHaveBeenCalledTimes(1);
   }
 });
+
+test('validates every intermediate source and counts only distinct commits', async () => {
+  const step = { commit: id(27), text: text.replace('8', '10') };
+  const mock = (intermediate: unknown) =>
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ ...response, intermediate }),
+    );
+  mock([step]);
+  const checked = await checkTransfer(base, current, rejected, signal);
+  expect(checked.steps).toBe(2);
+  expect(checked.transfer).toEqual({ kind: 'conflict', text: local });
+  for (const intermediate of [
+    [],
+    [step, step],
+    [{ ...step, commit: base.commit }],
+    [{ ...step, commit: current.commit }],
+    [{ ...step, commit: 'not-an-id' }],
+    [{ ...step, text: 'invalid' }],
+    [{ ...step, text: base.text }],
+    [{ ...step, text: current.text }],
+    [{ ...step, text: local }],
+    [{ ...step, extra: true }],
+    Array.from({ length: 4 }, (_, i) => ({
+      commit: id(27 + i),
+      text: text.replace('8', String(21 + i)),
+    })),
+  ]) {
+    mock(intermediate);
+    await expect(
+      checkTransfer(base, current, rejected, signal),
+    ).rejects.toThrow(/^Could not verify the transfer/);
+  }
+});

@@ -4,7 +4,8 @@ import { sourceLimits } from '$lib/workspace/project';
 import type { FlexoSnapshot } from './flexo-client';
 import type { FlexoReview } from './flexo-save-client';
 import {
-  transferChange,
+  transferSequence,
+  maxTransferSteps,
   structureChange,
   type Transfer,
 } from './drawing-source';
@@ -27,6 +28,12 @@ const readCheck = validator(
       notation: Type.String({ minLength: 1, maxLength: sourceLimits.bytes }),
       text: source,
       local: source,
+      intermediate: Type.Optional(
+        Type.Array(Type.Object({ commit: id, text: source }, closed), {
+          minItems: 1,
+          maxItems: maxTransferSteps - 1,
+        }),
+      ),
       transfer: Type.Union([
         Type.Null(),
         Type.Object(
@@ -51,6 +58,7 @@ export type Preview = {
   snapshot: FlexoSnapshot;
   ticket: string;
   transfer: Transfer | null;
+  steps: number;
 };
 export type StagedTransfer = {
   base: FlexoSnapshot;
@@ -93,11 +101,23 @@ function verifyProposal(
     data.ticket === rejected.ticket ||
     data.local !== rejected.text ||
     data.notation !== current.text ||
-    !structureChange(base.text, data.local) ||
-    !structureChange(base.text, data.text)
+    !structureChange(base.text, data.local)
   )
     throw new Error();
-  const transfer = transferChange(base.text, data.local, data.text);
+  const steps = [...(data.intermediate ?? []), data];
+  const seen = new Set([base.commit]);
+  let previous = base.text;
+  for (const step of steps) {
+    if (seen.has(step.commit) || !structureChange(previous, step.text))
+      throw new Error();
+    seen.add(step.commit);
+    previous = step.text;
+  }
+  const transfer = transferSequence(
+    base.text,
+    data.local,
+    steps.map((step) => step.text),
+  );
   if (
     data.transfer?.kind !== transfer?.kind ||
     data.transfer?.text !== transfer?.text
@@ -133,6 +153,7 @@ export async function checkTransfer(
     return {
       snapshot: { ...base, commit, count, pages, text: data.text },
       ticket: data.ticket,
+      steps: (data.intermediate?.length ?? 0) + 1,
       transfer: transfer ?? null,
     };
   } catch {

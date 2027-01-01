@@ -65,6 +65,9 @@ export function transferSession(project, branch, operations, activate) {
         local: rejected.plan.text,
         notation: next.text,
         text: next.editable,
+        ...(proposal.intermediate?.length
+          ? { intermediate: proposal.intermediate }
+          : {}),
         transfer: transfer ?? null,
       };
     } catch {

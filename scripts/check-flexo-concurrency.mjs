@@ -195,6 +195,29 @@ async function resolveCompetition(saved, { winner, loser, late }) {
     assert.equal(current.editable, loser.text);
     assert.equal(current.commit, receipt.commit);
     await createDrawing({ ...config, journal: loser.journal });
+    const subsequent = await late.session.checkTransfer({
+      ...request,
+      commit: receipt.commit,
+      ticket: late.ticket,
+    });
+    assert.deepEqual(subsequent.intermediate, [
+      { commit: winner.commit, text: winner.editable },
+    ]);
+    assert.deepEqual(subsequent.transfer, {
+      kind: 'conflict',
+      text: late.text,
+    });
+    await late.session.acceptTransfer({
+      project,
+      branch,
+      ticket: subsequent.ticket,
+    });
+    assert.deepEqual(await late.journal.load(), current);
+    await createDrawing({ ...config, journal: late.journal });
+    assert.equal(posts, 1);
+    console.log(
+      'PASS verified two intervening changes, adopted only the latest checkpoint without a write',
+    );
     assert.equal(posts, 1);
     console.log(
       'PASS another advance blocks adoption, verified winning checkpoint reopens',

@@ -255,13 +255,13 @@ Use only a disposable local lab. The normal Flexo launcher remains read-only. Th
 
 #### Resolve a rejected lab save
 
-With structure mode and a private checkpoint, a rejected confirmation can be checked against one new commit on the same branch. Download a copy before switching projects or closing the editor.
+With structure mode and a private checkpoint, a rejected confirmation can be checked against up to four successive commits on the same branch. Each commit must contain one supported edit. Download a copy before switching projects or closing the editor.
 
 1. Choose **Compare with Flexo**, then **Check transfer**. If you dismiss the dialog, **Resolve conflict** lets you start the comparison again in this session. Keep the reviewed edit applied. A changed draft must be restored before it can be transferred.
-2. The gateway checks the predecessor, graph, element identities and source. The comparison then uses verified editable source so generated notation cannot hide the actual difference. Expand the previews and choose **Keep my change** to apply your edit on top of the newer version, or **Use Flexo source** to take the server version. Edits to the same field require an explicit choice. A name collision can leave only the server option. If the sources already match, updating the base is sufficient.
+2. The gateway checks each predecessor, graph, element identity and source, including intermediate versions. The comparison then uses verified editable source so generated notation cannot hide the actual difference. Expand the previews and choose **Keep my change** to apply your edit on top of the newer version, or **Use Flexo source** to take the server version. Edits to the same field require an explicit choice. A name collision or an edit already applied in an intermediate version can leave only the server option. If the sources already match, updating the base is sufficient.
 3. The choice updates the local checkpoint and draft. If the draft changed, inspect it and choose **Apply source**. To publish a remaining edit, choose **Save to Flexo** and confirm the new review against the newer commit. No transfer action submits a model change.
 
-A transfer ticket expires after five minutes. A newer branch version, unverifiable history or a pending write stops the transfer. Keep the local project and inspect the server before continuing.
+A transfer ticket expires after five minutes. If the branch moves again, refresh the comparison. A longer or unverifiable history or a pending write stops the transfer. Keep the local project and inspect the server before continuing.
 
 4. Once the header shows the verified commit, try another change. Use **Download project** to keep local source, drafts and diagram positions. The download does not carry write access. Returning through the ordinary read-only launcher shows the server notation, including generated identity annotations.
 

@@ -6,7 +6,7 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
-- In checkpointed structure sessions, review a rejected edit against one verified successor, choose a local draft and request fresh approval before saving again.
+- In checkpointed structure sessions, review a rejected edit against up to four verified successors, choose a local draft and request fresh approval before saving again.
 - After a stale or busy Flexo save, compare the local draft with a fresh branch snapshot in the save dialog. The comparison is read-only.
 - When a concurrent save locks the branch, the Flexo lab keeps local edits and asks the user to reopen the branch. A failed verification after a save still requires recovery.
 - The Flexo lab blocks stale saves before transmission and preserves unresolved edits across restarts. Imported project edits now carry a unique save ID in the commit description. Recovery requires a server that retains it.

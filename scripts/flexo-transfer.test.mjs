@@ -77,7 +77,7 @@ test('rejects unverified branch movements before consulting a converter', async 
         base,
         head,
         graph,
-        commit,
+        [commit],
         converter,
       ),
       /Unexpected change history|Branch mismatch/,

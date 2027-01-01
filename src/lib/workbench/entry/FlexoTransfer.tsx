@@ -22,7 +22,7 @@ const messages = {
   conflict: 'Both edits changed the same field. Choose which version to use.',
   same: 'Flexo already contains your change. You can update your local base without saving again.',
   unavailable:
-    'These changes cannot be combined. You can still use the verified Flexo source.',
+    'Only the verified Flexo source is available. Download your edits before replacing them.',
 };
 
 export function FlexoTransfer({
