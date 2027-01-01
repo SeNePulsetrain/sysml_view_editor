@@ -29,6 +29,7 @@ import type {
 } from '$lib/workspace/project';
 import { Explorer } from '../explorer/Explorer';
 import { SourceEditor } from '../source/SourceEditor';
+import type { PortPair } from '../diagrams/PortCanvas';
 import { Diagram } from '../diagrams/Diagram';
 import { Relationships } from '../properties/Relationships';
 import { Properties } from '../properties/Properties';
@@ -180,6 +181,7 @@ export function Workbench({
       }
     }),
     [dialog, setDialog] = useState<WorkbenchDialogKind | null>(null);
+  const [portPair, setPortPair] = useState<PortPair>();
   const [proposal, setProposal] = useState<EditProposal>(),
     [focusRange, setFocusRange] = useState<{
       file: string;
@@ -760,6 +762,7 @@ export function Workbench({
     setDialog('part');
   }
   function newConnection() {
+    setPortPair(undefined);
     setDialog('connection');
   }
   async function reviewRename(name: string) {
@@ -1409,6 +1412,13 @@ export function Workbench({
                     }
                   >
                     <Diagram
+                      authoring={{
+                        model: state.model,
+                        open: (pair) => {
+                          setPortPair(pair);
+                          setDialog('connection');
+                        },
+                      }}
                       initialViewport={cameras.current.get(cameraKey)}
                       onCamera={(viewport) =>
                         cameras.current.set(cameraKey, viewport)
@@ -1502,6 +1512,7 @@ export function Workbench({
         </div>
       )}
       <WorkbenchDialogs
+        portPair={portPair}
         fallbackFocus={workspaceSurface}
         drawing={drawing}
         kind={active ? dialog : null}

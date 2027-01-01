@@ -6,6 +6,8 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Keep labels on separate branch segments in named overview trees with multiple children.
+- Drag between compatible ports in a named interconnection diagram to preselect both endpoints for review. [Graphical authoring](docs/architecture/graphical-authoring.md)
 - Reduce startup transfers in the local Flexo gateway by compressing browser engines and revalidating public assets. Model responses remain uncached.
 - Review verified changes to an imported lab model after restarting the launcher. Enable saves by explicitly updating the local checkpoint.
 - Wait for the desktop diagram fit before resizing the narrow workspace picker screenshot.

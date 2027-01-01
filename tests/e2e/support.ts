@@ -1184,3 +1184,42 @@ export async function selectExplorationScope(page: Page, subject: string) {
   await expect(picker).not.toBeVisible();
   await expect(trigger).toBeEnabled();
 }
+
+/** A sibling line painted through a label can hide the name of its target. */
+export async function treeLabelCollisions(page: Page) {
+  return page
+    .getByRole('region', { name: 'Diagram', exact: true })
+    .evaluate((region) => {
+      const edges = Array.from(region.querySelectorAll('.react-flow__edge'));
+      const labels = edges.map((edge) =>
+        edge.querySelector('.react-flow__edge-text'),
+      );
+      const hits: string[] = [];
+      for (const [index, edge] of edges.entries()) {
+        const path = edge.querySelector<SVGPathElement>(
+          '.react-flow__edge-path',
+        )!;
+        const matrix = path.getScreenCTM()!;
+        const length = path.getTotalLength();
+        for (const [other, label] of labels.entries()) {
+          if (!label || other === index) continue;
+          const box = label.getBoundingClientRect();
+          for (let distance = 0; distance <= length; distance += 2) {
+            const point = path
+              .getPointAtLength(distance)
+              .matrixTransform(matrix);
+            if (
+              point.x > box.left &&
+              point.x < box.right &&
+              point.y > box.top &&
+              point.y < box.bottom
+            ) {
+              hits.push(label.textContent!);
+              break;
+            }
+          }
+        }
+      }
+      return { hits, labels: labels.map((label) => label?.textContent).sort() };
+    });
+}

@@ -1,4 +1,5 @@
 import { supportsDiagram } from './supports-diagram';
+import { TreeEdge } from './TreeEdge';
 import { TreeLabel } from './TreeLabel';
 import { treeNodeHeight } from './source-attributes';
 import { useDiagramFit } from './useDiagramFit';
@@ -7,6 +8,7 @@ import { RoutedEdge } from './RoutedEdge';
 import { ExplorationEdge } from './ExplorationEdge';
 import type { ExplorationRequest } from '$lib/workspace/exploration';
 import type { ModelElement } from '$lib/workspace/project';
+import { PortCanvas, type PortAuthoring } from './PortCanvas';
 import { DiagramControls } from './DiagramControls';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -29,7 +31,11 @@ import { layoutStructure, absolutePositions } from './structure';
 import { StructureNode, SelectDiagramSymbol } from './StructureNode';
 import { RequirementNode } from './RequirementNode';
 import { layoutRequirements } from './requirements';
-const edgeTypes = { exploration: ExplorationEdge, routed: RoutedEdge };
+const edgeTypes = {
+  exploration: ExplorationEdge,
+  routed: RoutedEdge,
+  tree: TreeEdge,
+};
 const nodeTypes = { structure: StructureNode, requirement: RequirementNode };
 function FitAvailableSpace({
   padding,
@@ -81,6 +87,7 @@ import type {
   Point,
 } from '$lib/workspace/views';
 interface Props {
+  authoring?: PortAuthoring;
   exploration?: ExplorationRequest;
   elements?: readonly ModelElement[];
   onExplore?: (
@@ -101,6 +108,7 @@ interface Props {
   onCamera?: (viewport: Viewport) => void;
 }
 export function Diagram({
+  authoring,
   exploration,
   elements = [],
   onExplore,
@@ -265,6 +273,9 @@ export function Diagram({
           };
         });
         setNodes(next);
+        const fanOut = new Map<string, number>();
+        for (const edge of artifact.edges)
+          fanOut.set(edge.from, (fanOut.get(edge.from) ?? 0) + 1);
         setEdges(
           artifact.edges
             .filter(
@@ -277,7 +288,7 @@ export function Diagram({
               source: edge.from,
               target: edge.to,
               label: edge.label ?? edge.kind,
-              type: 'smoothstep',
+              type: fanOut.get(edge.from)! > 1 ? 'tree' : 'smoothstep',
             })),
         );
         setArranging(false);
@@ -337,7 +348,14 @@ export function Diagram({
       ) : !nodes.length ? (
         <div className="empty">This view exposes no renderable elements.</div>
       ) : (
-        <div className="canvas">
+        <PortCanvas
+          view={view}
+          authoring={
+            disabled || busy || embedded || locked || exploration
+              ? undefined
+              : authoring
+          }
+        >
           <ReactFlowProvider>
             <SelectDiagramSymbol.Provider value={onSelect}>
               <ReactFlow
@@ -454,7 +472,7 @@ export function Diagram({
               </ReactFlow>
             </SelectDiagramSymbol.Provider>
           </ReactFlowProvider>
-        </div>
+        </PortCanvas>
       )}
       {exploration?.scope.kind === 'element' &&
         exploration.representation === 'interconnection' &&

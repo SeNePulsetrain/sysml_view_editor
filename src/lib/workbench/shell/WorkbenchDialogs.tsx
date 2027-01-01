@@ -1,5 +1,6 @@
 import { FlexoDrawingForm } from '../entry/FlexoDrawingForm';
 import type { DrawingControls, DrawingDraft } from '../entry/flexo-save-client';
+import type { PortPair } from '../diagrams/PortCanvas';
 import { Diagram } from '../diagrams/Diagram';
 import { supportsDiagram } from '../diagrams/supports-diagram';
 import { ViewBuilder } from './ViewBuilder';
@@ -29,6 +30,7 @@ const dialogTitles = {
 export type WorkbenchDialogKind = keyof typeof dialogTitles;
 
 export function WorkbenchDialogs({
+  portPair,
   kind,
   drawing,
   fallbackFocus,
@@ -55,6 +57,7 @@ export function WorkbenchDialogs({
   selected?: ModelElement;
   view: EvaluatedView | null;
   selectedSymbol?: string;
+  portPair?: PortPair;
   proposal?: EditProposal;
   documents: readonly SourceDocument[];
   busy: boolean;
@@ -121,6 +124,7 @@ export function WorkbenchDialogs({
       )}
       {kind === 'connection' && model && (
         <NewConnectionForm
+          portPair={portPair}
           model={model}
           selected={selected}
           selectedSymbol={selectedSymbol}
