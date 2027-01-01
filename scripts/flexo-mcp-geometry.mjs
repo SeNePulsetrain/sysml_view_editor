@@ -40,7 +40,12 @@ export function measureEdges(pane) {
       spacing: length / intervals,
     });
   }
-  return { paths, total: groups.length };
+  // Node text is HTML rather than part of the SVG edges. Moving symbols
+  // cannot contain an unwrapped name that already spills outside its box.
+  const nodeOverflow = Array.from(
+    layer.querySelectorAll('.react-flow__node'),
+  ).some((node) => node.scrollWidth > node.clientWidth);
+  return { paths, total: groups.length, nodeOverflow };
 }
 
 function intersects(a, b, margin = 0) {

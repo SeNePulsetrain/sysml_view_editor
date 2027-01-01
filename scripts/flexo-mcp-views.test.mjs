@@ -368,3 +368,93 @@ test('never replay a transferred layout after an uncertain acknowledgement', asy
     merged.positions,
   );
 });
+
+async function treeDiagram(...args) {
+  const view = await diagram(...args);
+  const [parent, child] = view.symbols;
+  Object.assign(parent, { subject: 'Garden::Plot', kind: 'part def' });
+  Object.assign(child, {
+    subject: 'Garden::Plot::width',
+    parent: parent.symbol,
+    kind: 'attribute',
+  });
+  const edge = {
+    id: 'edge-0',
+    from: parent.symbol,
+    to: child.symbol,
+    label: 'width',
+    kind: 'reference',
+  };
+  const path = {
+    id: edge.id,
+    label: { x: child.x + 38, y: child.y - 23, width: 24, height: 12 },
+    points: [
+      { x: parent.x + 50, y: parent.y + 43 },
+      { x: child.x + 50, y: child.y - 2 },
+    ],
+    spacing: 4,
+  };
+  return { ...view, edges: [edge], geometry: { total: 1, paths: [path] } };
+}
+
+const balance = { ...first, arrange: 'balance-tree' };
+
+test('balance-tree reviews an overview and saves only the approved geometry', async () => {
+  const { state, connect } = fixture(treeDiagram);
+  const a = connect();
+  await assert.rejects(
+    a.review({ ...balance, kind: 'structure' }, signal),
+    /overview/,
+  );
+  const move = { symbol: 'n1', x: 9, y: 7 };
+  await assert.rejects(
+    a.review({ ...balance, moves: [move] }, signal),
+    /empty moves/,
+  );
+  const preview = await a.review(balance, signal);
+  const { n0, n1 } = preview.positions;
+  assert.equal(n0.x, n1.x);
+  assert.ok(n1.y - n0.y >= 120);
+  assert.equal(preview.quality.count, 0);
+  assert.equal(preview.previousQuality.measuredLabels, 1);
+  assert.equal(preview.geometry, undefined);
+  assert.equal(preview.tree, undefined);
+  assert.equal(state.posts, 0);
+  const saved = await a.confirm(approval(preview), signal);
+  assert.equal(state.posts, 1);
+  assert.deepEqual(saved.positions, preview.positions);
+  await assert.rejects(a.review({ ...balance, version: 1 }, signal), /already/);
+  assert.equal(state.posts, 1);
+});
+
+test('reject incomplete or defective balanced renders without replacing an earlier valid review', async () => {
+  for (const defect of ['missing', 'label', 'branch']) {
+    const { state, connect } = fixture(async (...params) => {
+      const result = await treeDiagram(...params);
+      if (params[1]) {
+        const [path] = result.geometry.paths;
+        if (defect === 'missing') path.label = null;
+        if (defect === 'label') Object.assign(path.label, result.positions.n0);
+        if (defect === 'branch') result.edges[0].to = 'n2';
+      }
+      return result;
+    });
+    const a = connect();
+    const previous = await a.review(first, signal);
+    await assert.rejects(a.review(balance, signal), /tree|preview/);
+    assert.equal(state.posts, 0);
+    const saved = await a.confirm(approval(previous), signal);
+    assert.deepEqual(saved.positions, previous.positions);
+    assert.equal(state.posts, 1);
+  }
+});
+
+test('a concurrent change during tree balancing discards the stale preview', async () => {
+  const { state, connect } = fixture(async (...params) => {
+    const result = await treeDiagram(...params);
+    if (params[1]) state.head = { ...head, commit: randomUUID() };
+    return result;
+  });
+  await assert.rejects(connect().review(balance, signal), /branch/);
+  assert.equal(state.posts, 0);
+});

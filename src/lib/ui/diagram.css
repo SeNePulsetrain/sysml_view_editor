@@ -494,6 +494,10 @@
   gap: 6px;
 }
 
+.tree-node-title {
+  overflow-wrap: anywhere;
+}
+
 .tree-node-name,
 .tree-node-value {
   display: -webkit-box;

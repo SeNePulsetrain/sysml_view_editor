@@ -1223,3 +1223,34 @@ export async function treeLabelCollisions(page: Page) {
       return { hits, labels: labels.map((label) => label?.textContent).sort() };
     });
 }
+
+export async function overviewNodeText(page: Page, name: string) {
+  return page
+    .getByRole('region', { name: 'Diagram', exact: true })
+    .getByTitle(name, { exact: true })
+    .evaluate((element) => {
+      const node = element.closest('.react-flow__node')!;
+      const box = node.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const lines = [...range.getClientRects()];
+      return {
+        text: element.textContent,
+        bounded:
+          lines.length > 0 &&
+          lines.every(
+            (line) =>
+              line.left >= box.left &&
+              line.top >= box.top &&
+              line.right <= box.right &&
+              line.bottom <= box.bottom,
+          ),
+        // The bottom connector deliberately extends beyond the node. Check
+        // text clipping independently of the connector's scroll extent.
+        fits:
+          node.scrollWidth <= node.clientWidth &&
+          getComputedStyle(element).overflow === 'visible' &&
+          getComputedStyle(element).webkitLineClamp === 'none',
+      };
+    });
+}

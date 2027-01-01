@@ -21,7 +21,9 @@ export function TreeLabel({
     <>
       <span className="model-node-kind">{item.kind}</span>
       <span
-        className={attribute || preview.length ? 'tree-node-name' : undefined}
+        className={
+          attribute || preview.length ? 'tree-node-name' : 'tree-node-title'
+        }
         title={name}
       >
         {preview.length

@@ -86,7 +86,26 @@ function localStore(directory, state) {
 async function compete([a, b, c], state) {
   const initial = await a('review_layout', { ...base, version: 0, moves: [] });
   assert.equal(initial.symbols.length, 4);
+  const balanced = await c('review_layout', {
+    ...base,
+    version: 0,
+    moves: [],
+    arrange: 'balance-tree',
+  });
+  assert.equal(state.writes, 0);
+  assert.equal(balanced.quality.count, 0);
+  assert.equal(balanced.previousQuality.measuredLabels, 3);
+  assert.deepEqual(balanced.edges, initial.edges);
+  const [parent, ...children] = balanced.symbols;
+  const centers = children.map((item) => item.x + item.width / 2);
+  assert.equal(
+    parent.x + parent.width / 2,
+    (Math.min(...centers) + Math.max(...centers)) / 2,
+  );
+  assert.ok(children.every((child) => child.y === children[0].y));
   assert.equal((await a('save_layout', save(initial))).version, 1);
+  await c('save_layout', save(balanced), /changed/);
+  assert.equal(state.writes, 1);
   const move = (symbol, dy) => ({
     symbol,
     x: initial.positions[symbol].x,

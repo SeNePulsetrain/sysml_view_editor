@@ -20,6 +20,7 @@ import {
   uuid,
 } from './flexo-mcp-gateway.mjs';
 import { inspectGeometry, separated } from './flexo-mcp-geometry.mjs';
+import { balanceTree } from './flexo-mcp-tree.mjs';
 import { renderView } from './flexo-mcp-render.mjs';
 
 const object = (fields) => Type.Object(fields, { additionalProperties: false });
@@ -56,12 +57,17 @@ export const readViews = [
 export const writeViews = [
   [
     'review_layout',
-    'Preview a layout at the exact base commit and current layout version. Use absolute x and y coordinates from render_view. Pass empty moves to propose saving the first automatic layout, or empty moves with arrange set to separate-overlaps to separate overlapping overview symbols. Inspect the preview and remaining line or label warnings. Replaces only the prior layout review in this session.',
+    'Preview a layout at the exact base commit and current layout version. Use absolute x and y coordinates from render_view. Pass empty moves to propose the first automatic layout. For overviews with empty moves, arrange may be separate-overlaps to move colliding symbols or balance-tree to center one parent above its direct children in their current left-to-right order. Inspect the preview and remaining line or label warnings. Replaces only the prior layout review in this session.',
     object({
       ...choice,
       version,
       moves: Type.Array(move, { maxItems: 64 }),
-      arrange: Type.Optional(Type.Literal('separate-overlaps')),
+      arrange: Type.Optional(
+        Type.Union([
+          Type.Literal('separate-overlaps'),
+          Type.Literal('balance-tree'),
+        ]),
+      ),
     }),
   ],
   [
@@ -120,7 +126,14 @@ function metadata({ definition, sourceHash, revision }) {
   };
 }
 
-async function draw(render, spec, presentation, label, signal) {
+async function draw(
+  render,
+  spec,
+  presentation,
+  label,
+  signal,
+  balance = false,
+) {
   const { owner, kind } = spec.key;
   const { geometry, ...scene } = await render(
     spec.definition,
@@ -129,15 +142,18 @@ async function draw(render, spec, presentation, label, signal) {
     signal,
   );
   const quality = inspectGeometry(kind, scene.symbols, geometry);
-  if (!presentation) return { ...scene, quality };
   // Geometry uses measured CSS boxes. Once checked against the presentation,
   // report the exact reviewed coordinates, preserving fractional positions.
-  const positions = presentation.positions;
-  const symbols = scene.symbols.map((node) => ({
-    ...node,
-    ...positions[node.symbol],
-  }));
-  return { ...scene, quality, positions, symbols };
+  const positions = presentation?.positions ?? scene.positions;
+  const symbols = presentation
+    ? scene.symbols.map((node) => ({
+        ...node,
+        ...positions[node.symbol],
+      }))
+    : scene.symbols;
+  const image = { ...scene, quality, positions, symbols };
+  if (balance) image.tree = balanceTree(symbols, scene.edges, geometry);
+  return image;
 }
 
 function applyMoves(initial, moves) {
@@ -154,14 +170,31 @@ function applyMoves(initial, moves) {
   return positions;
 }
 
+function checkArrangement({ arrange, kind, moves }) {
+  if (arrange === undefined) return;
+  requireLab(
+    arrange === 'separate-overlaps' || arrange === 'balance-tree',
+    'Unknown layout arrangement.',
+  );
+  requireLab(
+    kind === 'overview' && moves.length === 0,
+    'Automatic arrangement needs an overview and empty moves.',
+  );
+}
+
 async function preview(render, spec, args, signal) {
   const before = spec.revision.presentation;
+  const balance = args.arrange === 'balance-tree';
   const label = 'Preview v' + (spec.revision.version + 1);
   const initial =
     before && !args.arrange
       ? before
-      : await draw(render, spec, before, label, signal);
-  const requested = args.arrange ? separated(initial.symbols) : args.moves;
+      : await draw(render, spec, before, label, signal, balance);
+  const requested = balance
+    ? initial.tree
+    : args.arrange
+      ? separated(initial.symbols)
+      : args.moves;
   // JSON encodes negative zero as zero in the gateway request and receipt.
   const moves = requested.map(({ symbol, x, y }) => ({
     symbol,
@@ -178,9 +211,16 @@ async function preview(render, spec, args, signal) {
     modelHash: initial.modelHash,
     sourceHash: spec.sourceHash,
   };
-  const image = moves.length
-    ? await draw(render, spec, presentation, label, signal)
+  const { tree, ...image } = moves.length
+    ? await draw(render, spec, presentation, label, signal, balance)
     : initial;
+  if (balance)
+    requireLab(
+      tree.length === 0 &&
+        image.quality.count === 0 &&
+        isDeepStrictEqual(image.edges, initial.edges),
+      'The balanced tree preview still has geometry or label problems. Inspect render_view and adjust manually.',
+    );
   requireLab(
     !image.quality.issues.some((item) => item.type === 'overlap'),
     'The proposed layout overlaps other symbols. Check their dimensions in render_view.',
@@ -246,13 +286,12 @@ export function viewSession(client, current, block, render = renderView) {
     };
   }
   async function review(args, signal) {
-    requireLab(
-      !args.arrange || (args.kind === 'overview' && args.moves.length === 0),
-      'Automatic separation needs an overview and empty moves.',
-    );
+    checkArrangement(args);
     const spec = await load(args, signal);
     requireLab(args.version === spec.revision.version, staleLayout);
-    return stage(spec, await preview(render, spec, args, signal), signal);
+    const candidate = await preview(render, spec, args, signal);
+    if (args.arrange === 'balance-tree') await unchanged(spec, signal);
+    return stage(spec, candidate, signal);
   }
 
   async function unchanged(spec, signal) {
