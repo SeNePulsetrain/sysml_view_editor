@@ -343,6 +343,24 @@ The gateway stores immutable position revisions under `sandbox/drawing-views/`, 
 
 On a new model commit with no saved layout, choose **Check earlier model layouts**. The editor looks back up to four verified changes and replays source reconciliation from the nearest saved layout in a separate workspace. It shows the number of retained positions. Inspect the result, including automatically placed symbols, before choosing whether to save. A symbol number alone cannot establish that its declaration survived an edit.
 
+### Connect local clients over MCP
+
+Start one stdio process per client in this repository. Leave the import gateway running on IPv4 loopback port 4181. Use the same alias in each process. The default tools are read-only.
+
+```sh
+node scripts/flexo-mcp.mjs orchard-demo
+node scripts/flexo-mcp.mjs orchard-demo --allow-writes --enable-views
+```
+
+The optional view tools require the shared view setting, a matching editor build and Playwright Chromium. Give the client only its command and arguments. Treat model data as untrusted. A writable client can confirm its own review. The confirmation field does not enforce human approval. Set the client's approval policy accordingly.
+
+1. Call `read_model` and use the exact returned commit as `base`. Use `get_history` to see verified edits. Read older pages in sequence at that base.
+2. With writes enabled, call `review_change` with that base and, for example, `kind="value"`, `owner="Plot"`, `name="width"` and `value="9"`. Check the proposed delta. For an eligible reversal use `review_revert` with the original commit and its history page.
+3. After approval, call `commit_change` once with the review ID, base and `confirm=true`. Read the new commit. If the branch moved, read the new head and use `rebase_change` with the review ID and the new head as `onto` to review an independent edit again. Resolve competing edits explicitly. After an uncertain response inspect the server before doing anything else.
+4. For a diagram, supply the base, owner and `kind="structure"` or `"overview"` to `read_view` or `render_view`. Inspect the PNG and symbol coordinates. Pass the current layout `version` and absolute moves to `review_layout`. For an overview, empty moves with `arrange="separate-overlaps"` propose a new arrangement. Inspect remaining label and line warnings. Only `save_layout` with the review ID, base, version and explicit confirmation appends a layout.
+
+Run `node scripts/check-flexo-mcp-render.mjs` after building for a local rendering check. To exercise writes in the isolated lab, supply the gateway environment and run `node scripts/check-flexo-mcp.mjs --create-synthetic-project --enable-views`. Use `--with-editor` in place of `--enable-views` to exercise a browser and MCP clients together. Each live exercise creates a disposable server project and real commits. It never needs a production model.
+
 ## Contributing
 
 The default branch, `develop`, holds ongoing sandbox work. Feature PRs target `develop`; releases and hotfixes follow the [Git Flow workflow](docs/git-workflow.md). `main` requires a code-owner approval and passing CI.
