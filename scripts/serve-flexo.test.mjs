@@ -65,6 +65,62 @@ async function gateway(t, drawing, drawings, importer) {
   );
   return { url, calls, directory };
 }
+test('only an opted-in drawing serves history for its own branch through GET', async (t) => {
+  const branch = '22222222-2222-4222-8222-222222222222';
+  const commit = '33333333-3333-4333-8333-333333333333';
+  const path =
+    '/flexo-api/projects/' + project + '/branches/' + branch + '/history';
+  const result = {
+    project,
+    branch,
+    commit,
+    text: 'synthetic',
+    more: false,
+    changes: [],
+  };
+  let reads = 0;
+  const { url, calls } = await gateway(t, undefined, [
+    {
+      project,
+      branch,
+      history: async (signal, page) => {
+        assert.equal(page, reads + 1);
+        assert.ok(signal instanceof AbortSignal);
+        reads++;
+        return result;
+      },
+    },
+  ]);
+  for (const [target, options, code] of [
+    [path, {}, 403],
+    [path, { headers: { ...headers, Origin: 'https://example.org' } }, 403],
+    [path, { method: 'POST', headers }, 405],
+    [path.replace(branch, commit), { headers }, 404],
+    [path.replace(project, commit), { headers }, 404],
+    [path + '?cursor=' + commit, { headers }, 404],
+    [path + '?page=0', { headers }, 404],
+    [path + '?page=01', { headers }, 404],
+    [path + '?page=2&extra=1', { headers }, 404],
+    [path.replace('history', 'snapshot?page=2'), { headers }, 404],
+  ])
+    assert.equal((await fetch(url + target, options)).status, code);
+  assert.equal(reads, 0);
+  const response = await fetch(url + path, { headers });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), result);
+  assert.equal(reads, 1);
+  const next = await fetch(url + path + '?page=2', { headers });
+  assert.equal(next.status, 200);
+  assert.equal(reads, 2);
+  assert.deepEqual(calls, []);
+  for (const drawing of [undefined, { project, branch }]) {
+    const other = await gateway(t, drawing);
+    assert.equal((await fetch(other.url + path, { headers })).status, 404);
+    assert.deepEqual(other.calls, []);
+  }
+});
+
 test('incomplete import libraries signal missing projects without exposing private reservations', async (t) => {
   const importer = { uncertainImport: false };
   const { url, calls } = await gateway(t, undefined, [], importer);

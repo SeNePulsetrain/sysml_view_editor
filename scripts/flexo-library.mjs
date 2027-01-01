@@ -59,10 +59,14 @@ export async function openLibrary({
       if (!saved && recover) saved = await recover(journal);
       assert.ok(saved);
       // A disappearing checkpoint must never turn a reopen into creation.
+      // Pin the initial lookup only. Later reads, including history checks,
+      // need to see completed saves and changes from other sessions.
+      let opening = true;
       const current = await open({
         ...journal,
-        load: async () => saved,
+        load: async () => (opening ? saved : journal.load()),
       });
+      opening = false;
       assert.equal(current.project, saved.project);
       drawings.push({ ...current, name });
     } catch {

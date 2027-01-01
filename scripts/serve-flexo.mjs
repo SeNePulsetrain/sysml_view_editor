@@ -1,4 +1,9 @@
 import { BranchBusyError, DrawingError } from './flexo-errors.mjs';
+import {
+  layoutRoute,
+  previousLayout,
+  versionedLayout,
+} from './flexo-layout.mjs';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
@@ -119,12 +124,12 @@ function send(res, status, value) {
     .end(JSON.stringify(value));
 }
 
-async function posted(req) {
+async function posted(req, limit = 4096) {
   const chunks = [];
   let length = 0;
   for await (const chunk of req) {
     length += chunk.length;
-    if (length > 4096) throw new Error('Review too large');
+    if (length > limit) throw new Error('Review too large');
     chunks.push(chunk);
   }
   return JSON.parse(
@@ -182,32 +187,97 @@ async function serveDrawingPost(req, res, config) {
   return send(res, 200, await action(body));
 }
 
+async function serveLayout(req, res, config, route) {
+  const { key } = route;
+  const drawing = config.drawings?.find(
+    (item) => item.project === key.project && item.branch === key.branch,
+  );
+  if (
+    !canShareViews(config, drawing) ||
+    (route.prior && (!drawing.history || req.method !== 'GET'))
+  )
+    return res.writeHead(404).end();
+  const writing = req.method === 'POST';
+  if (
+    writing &&
+    (req.headers.origin !== 'http://' + req.headers.host ||
+      req.headers['content-type'] !== 'application/json')
+  )
+    return res.writeHead(403).end();
+  const body = writing ? await posted(req, 32768).catch(() => null) : undefined;
+  if (writing && (!body || route.version))
+    return send(res, 400, { error: 'Invalid layout request.' });
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const snapshot = await checkout(
+    { ...config, signal: controller.signal },
+    key.project,
+    key.branch,
+  );
+  const text = drawing.editableSource(snapshot);
+  if (!text || snapshot.commit !== key.commit)
+    throw new DrawingError(
+      409,
+      'The model changed. Download your project and reopen Shared views.',
+    );
+  if (route.prior) {
+    const history = await drawing.history(controller.signal, 1);
+    return send(
+      res,
+      200,
+      await previousLayout(config.viewDirectory, key, text, history),
+    );
+  }
+  return send(
+    res,
+    200,
+    await versionedLayout(config.viewDirectory, route, text, body),
+  );
+}
+
+function canShareViews(config, drawing) {
+  return Boolean(
+    config.imports &&
+    config.viewDirectory &&
+    config.drawings &&
+    drawing?.canExtend &&
+    drawing.checkTransfer,
+  );
+}
+
+async function serveProjects(res, config, options) {
+  const { drawings } = config;
+  const restricted = Boolean(drawings || config.drawing);
+  const projects = restricted
+    ? (drawings ?? [config.drawing]).map(({ project, name }) => ({
+        id: project,
+        name,
+      }))
+    : await listProjects(options);
+  if (config.imports && (config.skipped || config.importer?.uncertainImport))
+    res.setHeader('X-Flexo-Incomplete', '1');
+  return send(res, 200, projects);
+}
+
 async function serveApi(req, res, config) {
   if (req.headers['x-flexo-client'] !== 'editor')
     return res.writeHead(403).end();
   const { drawings } = config;
+  const layout = config.viewDirectory && layoutRoute(req.url);
+  if (layout) return serveLayout(req, res, config, layout);
   const restricted = Boolean(drawings || config.drawing);
   if (req.method === 'POST') return serveDrawingPost(req, res, config);
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   const options = { ...config, signal: controller.signal };
-  if (req.url === '/flexo-api/projects') {
-    const projects = restricted
-      ? (drawings ?? [config.drawing]).map(({ project, name }) => ({
-          id: project,
-          name,
-        }))
-      : await listProjects(options);
-    if (config.imports && (config.skipped || config.importer?.uncertainImport))
-      res.setHeader('X-Flexo-Incomplete', '1');
-    return send(res, 200, projects);
-  }
+  if (req.url === '/flexo-api/projects')
+    return serveProjects(res, config, options);
   const route =
-    /^\/flexo-api\/projects\/([\da-f-]{36})\/branches(?:\/([\da-f-]{36})\/snapshot)?$/i.exec(
+    /^\/flexo-api\/projects\/([\da-f-]{36})\/branches(?:\/([\da-f-]{36})\/(snapshot|history(?:\?page=([1-9]\d?))?))?$/i.exec(
       req.url,
     );
   if (!route) return res.writeHead(404).end();
-  const [, project, branch] = route;
+  const [, project, branch, resource, page] = route;
   const drawing = drawings
     ? drawings.find((item) => item.project === project)
     : config.drawing;
@@ -226,11 +296,19 @@ async function serveApi(req, res, config) {
       drawing ? branches.filter((b) => b.id === drawing.branch) : branches,
     );
   }
+  if (resource.startsWith('history')) {
+    if (!drawing?.history) return res.writeHead(404).end();
+    return send(
+      res,
+      200,
+      await drawing.history(controller.signal, Number(page ?? 1)),
+    );
+  }
   const data = await checkout(options, project, branch);
-  return sendSnapshot(res, data, drawing);
+  return sendSnapshot(res, data, drawing, canShareViews(config, drawing));
 }
 
-function sendSnapshot(res, data, drawing) {
+function sendSnapshot(res, data, drawing, share) {
   const update = drawing?.checkpointReview?.(data);
   if (update) {
     const { text, previous, ticket } = update;
@@ -242,8 +320,10 @@ function sendSnapshot(res, data, drawing) {
       ...data,
       text: editable,
       canRename: true,
+      ...(share ? { canShareViews: true } : {}),
       ...(drawing.canAppend ? { canAppend: true, canRetype: true } : {}),
       ...(drawing.canExtend ? { canExtend: true } : {}),
+      ...(drawing.history ? { canHistory: true } : {}),
       ...(drawing.checkTransfer && drawing.canExtend
         ? { canResolve: true }
         : {}),

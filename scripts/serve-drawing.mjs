@@ -40,7 +40,9 @@ import { withCheckpointReview } from './flexo-checkpoint-review.mjs';
 import { readTransferHistory } from './flexo-transfer-history.mjs';
 import { previewTransfer } from './flexo-transfer.mjs';
 import { transferSession } from './flexo-transfer-session.mjs';
+import { sharedTransfers } from './flexo-shared-transfer.mjs';
 import { createFlexoServer } from './serve-flexo.mjs';
+import { historyReader } from './flexo-history.mjs';
 
 import { BranchBusyError, DrawingError } from './flexo-errors.mjs';
 const conflict = () =>
@@ -91,6 +93,25 @@ export function drawingSession(
       );
     if (state !== 'ready') throw conflict();
   }
+  const transfers =
+    transfer &&
+    sharedTransfers(
+      tickets,
+      resolution,
+      () => {
+        ready();
+        return before;
+      },
+      transfer,
+    );
+  async function history(signal, page) {
+    ready();
+    const head = before;
+    const result = await resolution.history(head, signal, page);
+    ready();
+    if (before !== head) throw conflict();
+    return result;
+  }
   async function review(body) {
     ready();
     const { commit } = before;
@@ -111,7 +132,12 @@ export function drawingSession(
     if (before.commit !== commit) throw conflict();
     if (tickets.size >= 16) tickets.delete(tickets.keys().next().value);
     const ticket = randomUUID();
-    tickets.set(ticket, { plan, commit, expires: Date.now() + 300000 });
+    tickets.set(ticket, {
+      plan,
+      commit,
+      expires: Date.now() + 300000,
+      ...(resolution?.version ? { before, version: resolution.version() } : {}),
+    });
     return {
       ticket,
       project,
@@ -133,7 +159,10 @@ export function drawingSession(
         409,
         'This review is invalid or expired. Review the change again.',
       );
-    if (entry.commit !== before.commit) throw conflict();
+    if (entry.commit !== before.commit) {
+      transfers?.reject(entry, body.ticket);
+      throw conflict();
+    }
     state = 'saving';
     try {
       const result = await publish(entry.plan, before);
@@ -167,10 +196,11 @@ export function drawingSession(
     review,
     confirm,
     ownsTicket: (ticket) => tickets.has(ticket),
-    ...(transfer
+    ...(resolution?.history ? { history } : {}),
+    ...(transfers
       ? {
-          checkTransfer: transfer.checkTransfer,
-          acceptTransfer: transfer.acceptTransfer,
+          checkTransfer: transfers.checkTransfer,
+          acceptTransfer: transfers.acceptTransfer,
         }
       : {}),
     editableSource: (s) =>
@@ -555,9 +585,23 @@ async function openDrawing(config, initialText, plan) {
     saved = next;
   }
   if (!saved) await remember(before);
+  const readHistory = historyReader(config, target);
   const resolution = config.structure &&
     saved && {
-      async inspect(previous, rejected, commit) {
+      ...(saved.version === 2
+        ? {
+            version: () => base,
+            async verifyCurrent({ version }) {
+              assert.equal(await journal.pendingChange(), undefined);
+              assert.equal(base.head, version.head);
+              assert.equal(base.tag, version.tag);
+              await verifyStableBranch(target, version);
+            },
+            history: (head, signal, page) =>
+              readHistory(saved, head, signal, page),
+          }
+        : {}),
+      async inspect(previous, rejected, commit, original = base) {
         const version = await target.version();
         assert.equal(version.head, uuid(commit));
         if (saved.version === 2)
@@ -567,7 +611,7 @@ async function openDrawing(config, initialText, plan) {
           request,
           target,
           previous,
-          base,
+          original,
           version,
           rejected,
         );
@@ -697,6 +741,10 @@ if (import.meta.main) {
     token: process.env.FLEXO_TOKEN,
     structure: process.env.FLEXO_DRAWING_STRUCTURE === '1',
     size: imports ? 100 : 25,
+    viewDirectory:
+      imports && process.env.FLEXO_SHARED_VIEWS === '1'
+        ? new URL('../sandbox/drawing-views/', import.meta.url)
+        : undefined,
     imports,
     packageName: process.env.FLEXO_MODEL_PACKAGE,
     rootName: process.env.FLEXO_MODEL_ROOT,

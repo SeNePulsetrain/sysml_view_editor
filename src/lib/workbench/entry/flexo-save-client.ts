@@ -99,7 +99,10 @@ function appliedSource(project: ProjectBundle) {
   return file.text;
 }
 
-export function matchesReview(project: ProjectBundle, result: FlexoReview) {
+export function matchesReview(
+  project: ProjectBundle,
+  result: Pick<FlexoReview, 'text'>,
+) {
   try {
     return appliedSource(project) === result.text;
   } catch {
@@ -417,6 +420,7 @@ export function prepareReview(
   const change = proposedChange(snapshot, bundle);
   return {
     kind: change.kind,
+    text: change.text,
     response: reviewChange(snapshot, change, signal),
   };
 }

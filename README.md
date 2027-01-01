@@ -323,6 +323,26 @@ The gateway keeps source and identifiers in private local checkpoints. It uses u
 
 Each local checkpoint update holds a short-lived `checkpoint.lock` directory. Two launchers sharing the same directory cannot both replace a version or transfer across a pending save. If a crash leaves this lock behind, stop all launchers using the directory, back up the entire private directory and compare the checkpoint and any pending record with the server. Only after ruling out an active writer, remove the empty lock directory and restart for verification. Keep pending records intact.
 
+## Work together on an imported lab model
+
+Use the [synthetic file import](#import-a-synthetic-sysml-file) in a trusted, isolated test environment. Keep the same gateway and private library for all clients. Use a disposable project such as the Orchard example with the alias `orchard-demo`. The ordinary preview has no editing endpoint. The gateway holds the server credential. Anyone able to use its loopback port can act with the enabled lab permissions. Keep it off shared networks and keep credentials out of client configs. Do not use proprietary models.
+
+### Compare and undo one change
+
+Open the alias and branch with **Open local copy**. Choose **Version history** for the saved model. Select a commit to compare the changed fields or the full source. **Older changes** loads four more steps at a time, up to 16 pages. The gateway verifies the chain against the current branch and import. Reopen the branch if a check fails. Never infer that a failed read means there are no changes.
+
+Choose **Compare diagrams** to evaluate the before and after models on demand, with the selected declaration highlighted where available. To recover a full source revision, expand **Download a full .sysml copy**. Check the file locally or import it under a new alias through the normal confirmation flow. This creates a separate project with new identities and its own history. A source export excludes positions and unsaved drafts.
+
+**Prepare reversal** stages a local change for an eligible rename, type or value edit. For example, restore the previous width after a different author renamed a part. Check that the part keeps its new name. Apply the draft, inspect **Save to Flexo**, then confirm to append a new commit. No branch pointer is moved. Local changes, later edits to the same member, additions and unverified transitions can prevent a reversal.
+
+### Share a diagram
+
+Set `FLEXO_SHARED_VIEWS=1` on the import gateway. Select a branch in **Open from Flexo**, expand **Shared views**, choose a part definition and open its interconnection or overview. The editor generates a separate view document. Move symbols and use **Save layout** to review and confirm positions. Changing or drafting source blocks this action. Use **Download project** to keep local work.
+
+The gateway stores immutable position revisions under `sandbox/drawing-views/`, keyed by project, branch, model commit, definition and diagram type. They are separate from Flexo model commits. Back up this directory with the private library. Other gateways need access to the same storage and hard-link support to see these revisions. Earlier revisions can be opened and saved as a new layout. When a peer saves first, keep your copy and reopen the view before deciding how to proceed.
+
+On a new model commit with no saved layout, choose **Check earlier model layouts**. The editor looks back up to four verified changes and replays source reconciliation from the nearest saved layout in a separate workspace. It shows the number of retained positions. Inspect the result, including automatically placed symbols, before choosing whether to save. A symbol number alone cannot establish that its declaration survived an edit.
+
 ## Contributing
 
 The default branch, `develop`, holds ongoing sandbox work. Feature PRs target `develop`; releases and hotfixes follow the [Git Flow workflow](docs/git-workflow.md). `main` requires a code-owner approval and passing CI.

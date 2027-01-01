@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '$lib/ui/primitives/button';
 import type { FlexoSnapshot } from './flexo-client';
-import type { FlexoReview } from './flexo-save-client';
 import {
   checkTransfer,
   acceptTransfer,
@@ -10,7 +9,7 @@ import {
 } from './flexo-transfer-client';
 
 export type Resolution = {
-  review: FlexoReview;
+  review: StagedTransfer['review'];
   adopting: boolean;
   onAdopting: (pending: boolean) => void;
   onStage: (change: StagedTransfer) => void;

@@ -9,22 +9,28 @@ type Load =
   | { stage: 'idle' | 'loading' | 'error' }
   | { stage: 'ready'; current: FlexoSnapshot; preview?: Preview };
 
-function SourcePane({
+export function SourcePane({
   title,
   commit,
   text,
   range,
   full,
 }: {
-  title: 'Local draft' | 'Flexo source';
+  title: 'Local draft' | 'Flexo source' | 'Before' | 'After';
   commit: string;
   text: string;
-  range: { start: number; length: number } | null;
+  range: {
+    start: number;
+    length: number;
+    field?: { start: number; length: number };
+  } | null;
   full: boolean;
 }) {
   const { start, length } = range ?? { start: 0, length: 0 };
   const source = text.replaceAll('\r\n', '\n');
   const end = start + length;
+  const field = range?.field ?? { start, length };
+  const fieldEnd = field.start + field.length;
   return (
     <section aria-label={title}>
       <div className="flexo-side-title">
@@ -37,7 +43,9 @@ function SourcePane({
         <pre tabIndex={0}>
           <code>
             {full && source.slice(0, start)}
-            {length > 0 && <mark>{source.slice(start, end)}</mark>}
+            {source.slice(start, field.start)}
+            {length > 0 && <mark>{source.slice(field.start, fieldEnd)}</mark>}
+            {source.slice(fieldEnd, end)}
             {full && source.slice(end)}
           </code>
         </pre>

@@ -1,0 +1,142 @@
+.flexo-history {
+  width: min(780px, calc(95vw - 60px));
+  overflow-wrap: anywhere;
+  margin-top: 16px;
+}
+.flexo-history ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
+  gap: 8px;
+  margin: 8px 0 16px;
+}
+.flexo-history li button {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--sysml-border);
+  border-radius: var(--sysml-control-radius);
+  padding: 9px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.flexo-history li button:hover {
+  background: var(--sysml-subtle);
+}
+.flexo-history li button[aria-pressed='true'] {
+  color: var(--sysml-accent);
+  border-color: currentColor;
+  background: color-mix(in srgb, var(--sysml-accent) 8%, var(--sysml-surface));
+  font-weight: 600;
+}
+.flexo-history li button:focus-visible {
+  outline: 2px solid var(--sysml-accent);
+  outline-offset: 2px;
+}
+.flexo-history li button:disabled {
+  cursor: wait;
+}
+.flexo-history summary {
+  cursor: pointer;
+}
+.flexo-history .flexo-rename-details {
+  margin-top: 8px;
+}
+.flexo-history-revert {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--sysml-border);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+@media (max-width: 1490px) {
+  .flexo-history-button .button-label {
+    display: none;
+  }
+  button.flexo-history-button {
+    width: 32px;
+    padding: 0;
+  }
+}
+.flexo-history .flexo-source-pair pre mark {
+  --field-color: var(--sysml-success);
+  color: inherit;
+  background: color-mix(in srgb, var(--field-color) 18%, var(--sysml-surface));
+  box-shadow: inset 0 -2px var(--field-color);
+  padding: 2px;
+}
+.flexo-history .flexo-source-pair section:first-child mark {
+  --field-color: var(--sysml-error);
+}
+.flexo-history-diagrams {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.flexo-history-diagrams figure {
+  min-width: 0;
+  --history-color: var(--sysml-success);
+}
+.flexo-history-diagrams figure:first-child {
+  --history-color: var(--sysml-error);
+}
+.flexo-history-diagrams figcaption {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.flexo-history-diagrams figcaption span {
+  font-weight: 400;
+  color: var(--sysml-muted);
+}
+.flexo-history-diagrams .diagram-zoom {
+  border-left: 1px solid var(--sysml-border);
+  padding-left: 6px;
+}
+@media (max-width: 520px) {
+  .flexo-history ol,
+  .flexo-history nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .flexo-history nav span {
+    grid-row: 1;
+    grid-column: 1/-1;
+  }
+}
+.flexo-history-diagrams .review-diagram {
+  height: clamp(235px, 30dvh, 300px);
+}
+.flexo-history-diagrams .diagram-controls {
+  margin: 6px;
+  flex-direction: row;
+  align-items: center;
+}
+.flexo-history-diagrams figure:not(.absent) .review-target {
+  outline: 3px solid var(--history-color);
+  outline-offset: 1px;
+}
+.flexo-history-diagrams figure:not(.absent) .review-target .structure-heading {
+  background: color-mix(
+    in srgb,
+    var(--history-color) 14%,
+    var(--sysml-surface)
+  );
+}
+.flexo-history-files {
+  margin-bottom: 8px;
+}
+.flexo-history-files p {
+  margin: 8px 0;
+}
+.flexo-history-files > div {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}

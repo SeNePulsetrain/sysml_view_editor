@@ -2,6 +2,7 @@ import { supportsDiagram } from './supports-diagram';
 import { TreeEdge } from './TreeEdge';
 import { TreeLabel } from './TreeLabel';
 import { treeNodeHeight } from './source-attributes';
+import { useDiagramRead } from './useDiagramRead';
 import { useDiagramFit } from './useDiagramFit';
 import { layoutExploration } from './exploration';
 import { RoutedEdge } from './RoutedEdge';
@@ -10,7 +11,13 @@ import type { ExplorationRequest } from '$lib/workspace/exploration';
 import type { ModelElement } from '$lib/workspace/project';
 import { PortCanvas, type PortAuthoring } from './PortCanvas';
 import { DiagramControls } from './DiagramControls';
-import { useEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  useImperativeHandle,
+  type Ref,
+} from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -43,17 +50,20 @@ function FitAvailableSpace({
   bounds,
   readableEntry,
   restored = false,
+  readTarget,
 }: {
   padding: number;
   layoutMode: string;
   bounds?: Rect;
   readableEntry: boolean;
   restored?: boolean;
+  readTarget?: string;
 }) {
   const width = useStore((state) => state.width);
   const height = useStore((state) => state.height);
   const initialized = useNodesInitialized();
   const fit = useDiagramFit(padding, bounds, readableEntry);
+  const read = useDiagramRead(readTarget);
   const fitted = useRef(restored);
   useEffect(() => {
     if (
@@ -70,14 +80,15 @@ function FitAvailableSpace({
     const firstFrame = requestAnimationFrame(() => {
       secondFrame = requestAnimationFrame(() => {
         fitted.current = true;
-        void fit();
+        if (readTarget) void read();
+        else void fit();
       });
     });
     return () => {
       cancelAnimationFrame(firstFrame);
       cancelAnimationFrame(secondFrame);
     };
-  }, [initialized, width, height, fit, layoutMode]);
+  }, [initialized, width, height, fit, layoutMode, readTarget, read]);
   return null;
 }
 
@@ -104,6 +115,7 @@ interface Props {
   layoutMode: 'code' | 'split' | 'diagram';
   /** Read-only rendering inside another surface: no view selector, actions or geometry edits. */
   embedded?: boolean;
+  layoutRef?: Ref<() => ViewPresentation['positions'] | undefined>;
   initialViewport?: Viewport;
   onCamera?: (viewport: Viewport) => void;
 }
@@ -121,6 +133,7 @@ export function Diagram({
   onMove,
   layoutMode,
   embedded = false,
+  layoutRef,
   initialViewport,
   onCamera,
 }: Props) {
@@ -130,6 +143,14 @@ export function Diagram({
     [failure, setFailure] = useState(''),
     [layoutNotice, setLayoutNotice] = useState(''),
     [locked, setLocked] = useState(false);
+  useImperativeHandle(
+    layoutRef,
+    () => () =>
+      arranging || failure || disabled || nodes.some((node) => node.dragging)
+        ? undefined
+        : absolutePositions(nodes),
+    [arranging, disabled, failure, nodes],
+  );
   const [sceneBounds, setSceneBounds] = useState<Rect>();
   const explorationSubject =
     exploration?.scope.kind !== 'project'
@@ -170,7 +191,15 @@ export function Diagram({
     if (exploration) {
       try {
         const result = layoutExploration(artifact);
-        setNodes(result.nodes);
+        setNodes(
+          embedded && selectedSymbol
+            ? result.nodes.map((node) =>
+                node.id === selectedSymbol
+                  ? { ...node, className: node.className + ' review-target' }
+                  : node,
+              )
+            : result.nodes,
+        );
         setEdges(result.edges);
         setSceneBounds(result.bounds);
         setArranging(false);
@@ -273,9 +302,12 @@ export function Diagram({
           };
         });
         setNodes(next);
-        const fanOut = new Map<string, number>();
-        for (const edge of artifact.edges)
-          fanOut.set(edge.from, (fanOut.get(edge.from) ?? 0) + 1);
+        const fanOut = new Map<string, string[]>();
+        for (const edge of artifact.edges) {
+          const group = fanOut.get(edge.from);
+          if (group) group.push(edge.to);
+          else fanOut.set(edge.from, [edge.to]);
+        }
         setEdges(
           artifact.edges
             .filter(
@@ -288,7 +320,8 @@ export function Diagram({
               source: edge.from,
               target: edge.to,
               label: edge.label ?? edge.kind,
-              type: fanOut.get(edge.from)! > 1 ? 'tree' : 'smoothstep',
+              type: fanOut.get(edge.from)!.length > 1 ? 'tree' : 'smoothstep',
+              data: { branches: fanOut.get(edge.from) },
             })),
         );
         setArranging(false);
@@ -446,6 +479,7 @@ export function Diagram({
               >
                 <FitAvailableSpace
                   restored={!!initialViewport}
+                  readTarget={embedded ? selectedSymbol : undefined}
                   readableEntry={
                     !!view?.artifact &&
                     ['tree', 'interconnection'].includes(view.artifact.kind) &&

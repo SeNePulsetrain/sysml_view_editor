@@ -5,10 +5,12 @@ import { AppearanceSettings } from '$lib/ui/AppearanceSettings';
 import type { WorkspaceState } from '$lib/workspace/createWorkspace';
 import { Brand } from '../entry/Brand';
 import { DrawingButton } from '../entry/FlexoDrawingForm';
-import type { DrawingControls } from '../entry/flexo-save-client';
+import type { DrawingControls, DrawingDraft } from '../entry/flexo-save-client';
+import { FlexoHistoryButton } from '../entry/FlexoHistory';
 import type { StagedTransfer } from '../entry/flexo-transfer-client';
 import { FlexoSave } from '../entry/FlexoSave';
 import type { FlexoSnapshot } from '../entry/FlexoPicker';
+import type { SharedView } from '../entry/flexo-layout-client';
 import { EditorTour } from './EditorTour';
 
 export type ProjectOrigin =
@@ -17,6 +19,7 @@ export type ProjectOrigin =
       label: string;
       details: string;
       snapshot?: FlexoSnapshot;
+      shared?: SharedView;
       blocked?: boolean;
     };
 
@@ -34,14 +37,17 @@ export function ProjectHeader({
   onSaved,
   onBlocked,
   onStage,
+  onRevert,
   drawing,
   onEditDrawing,
+  layout,
 }: {
   state: Pick<WorkspaceState, 'project' | 'dirty' | 'busy'>;
   origin: ProjectOrigin;
   active: boolean;
   projectsRef: Ref<HTMLButtonElement>;
   recovery: ReactNode;
+  layout?: ReactNode;
   onHome: () => void;
   onProjects: () => void;
   onNew: () => void;
@@ -50,6 +56,7 @@ export function ProjectHeader({
   onSaved: (commit: string, text: string) => void;
   onBlocked: () => void;
   onStage: (change: StagedTransfer) => void;
+  onRevert: (draft: DrawingDraft) => void;
   drawing?: DrawingControls;
   onEditDrawing: () => void;
 }) {
@@ -99,6 +106,7 @@ export function ProjectHeader({
           <FolderOpen aria-hidden="true" />
           <span className="button-label">Open</span>
         </Button>
+        {active && layout}
         {active && drawing && (
           <DrawingButton
             drawing={drawing}
@@ -106,6 +114,17 @@ export function ProjectHeader({
             onEdit={onEditDrawing}
           />
         )}
+        {active &&
+          drawing?.snapshot.canHistory &&
+          typeof origin !== 'string' &&
+          !origin.blocked && (
+            <FlexoHistoryButton
+              key={'history:' + drawing.snapshot.commit}
+              drawing={drawing}
+              busy={state.busy}
+              onRevert={onRevert}
+            />
+          )}
         {active &&
           typeof origin !== 'string' &&
           origin.snapshot &&

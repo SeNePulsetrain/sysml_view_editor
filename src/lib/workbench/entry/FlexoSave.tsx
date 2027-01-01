@@ -41,13 +41,13 @@ type State =
       message: string;
       kind: ChangeKind;
       conflict: boolean;
-      rejected?: FlexoReview;
+      rejected?: StagedTransfer['review'];
     };
 
 function failure(
   error: unknown,
   kind: ChangeKind,
-  rejected?: FlexoReview,
+  rejected?: StagedTransfer['review'],
 ): State {
   return {
     stage: 'error',
@@ -80,7 +80,11 @@ function useSave({
     },
     [],
   );
-  function fail(error: unknown, kind: ChangeKind, review?: FlexoReview) {
+  function fail(
+    error: unknown,
+    kind: ChangeKind,
+    review?: StagedTransfer['review'],
+  ) {
     if (error instanceof FlexoBlockedError) onBlocked();
     setState(failure(error, kind, review));
   }
@@ -104,15 +108,18 @@ function useSave({
     const controller = new AbortController();
     request.current = controller;
     let kind: ChangeKind = 'rename';
+    let local: { text: string } | undefined;
     try {
       const review = prepareReview(snapshot, project, controller.signal);
       kind = review.kind;
+      if (snapshot.canHistory && snapshot.canResolve)
+        local = { text: review.text };
       setState({ stage: 'loading', kind });
       const result = await review.response;
       if (!controller.signal.aborted)
         setState({ stage: 'review', review: result });
     } catch (error) {
-      if (!controller.signal.aborted) fail(error, kind);
+      if (!controller.signal.aborted) fail(error, kind, local);
     }
   }
 

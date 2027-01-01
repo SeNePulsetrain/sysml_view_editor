@@ -203,6 +203,17 @@ export async function checkout(options, project, branch, collect) {
   return { branch, ...(await readElements(client, project, commit, collect)) };
 }
 
+export async function readCommitInfo(options, project, commit) {
+  requireFlexo(
+    isId(project) && isId(commit),
+    'Expected a project and commit UUID.',
+  );
+  const { data } = await reader(options).get(
+    `/projects/${project}/commits/${commit}`,
+  );
+  return data;
+}
+
 export async function readCommit(options, project, commit) {
   requireFlexo(
     isId(project) && isId(commit),

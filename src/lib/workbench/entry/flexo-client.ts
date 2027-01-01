@@ -45,6 +45,8 @@ const snapshot = Type.Object(
     canRetype: Type.Optional(Type.Literal(true)),
     canExtend: Type.Optional(Type.Literal(true)),
     canResolve: Type.Optional(Type.Literal(true)),
+    canShareViews: Type.Optional(Type.Literal(true)),
+    canHistory: Type.Optional(Type.Literal(true)),
     update: Type.Optional(
       Type.Object(
         {
@@ -77,6 +79,16 @@ export type FlexoData = {
   snapshot?: FlexoSnapshot;
 };
 
+function validCapabilities(result: ReturnType<typeof readSnapshot>) {
+  if (result.canShareViews && !result.canResolve) return false;
+  if ((result.canResolve || result.canHistory) && !result.canExtend)
+    return false;
+  return (
+    !result.canExtend ||
+    (result.canRename && result.canAppend && result.canRetype)
+  );
+}
+
 function loadSnapshot(
   body: unknown,
   project: FlexoChoice,
@@ -90,6 +102,7 @@ function loadSnapshot(
       result.canRetype ||
       result.canExtend ||
       result.canResolve ||
+      result.canHistory ||
       result.text.length > 3500
     )
       throw new Error();
@@ -100,9 +113,7 @@ function loadSnapshot(
     result.project !== project.id ||
     result.branch !== branch.id ||
     !result.text.trim() ||
-    (result.canResolve && !result.canExtend) ||
-    (result.canExtend &&
-      !(result.canRename && result.canAppend && result.canRetype))
+    !validCapabilities(result)
   )
     throw new Error();
   return {

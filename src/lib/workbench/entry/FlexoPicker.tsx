@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Database, Download, GitCommitHorizontal } from 'lucide-react';
+import { Database, GitCommitHorizontal } from 'lucide-react';
 import { Dialog } from '$lib/ui/Dialog';
 import { Button } from '$lib/ui/primitives/button';
 import {
@@ -13,6 +13,9 @@ import {
   type FlexoSelection,
   type FlexoSnapshot,
 } from './flexo-client';
+import { ViewPicker } from './FlexoViews';
+import type { SharedView } from './flexo-layout-client';
+import { flexoLabEnabled, FlexoSourceDownload } from './FlexoSourceDownload';
 import { FlexoImport } from './FlexoImport';
 import { acceptTransfer } from './flexo-transfer-client';
 import './FlexoPicker.css';
@@ -20,7 +23,7 @@ import './FlexoPicker.css';
 export type { FlexoSnapshot } from './flexo-client';
 type Props = {
   busy: boolean;
-  onOpen: (snapshot: FlexoSnapshot) => void;
+  onOpen: (snapshot: FlexoSnapshot, shared?: SharedView) => void;
 };
 
 export function FlexoPicker({ busy, onOpen }: Props) {
@@ -28,9 +31,7 @@ export function FlexoPicker({ busy, onOpen }: Props) {
   const [updating, setUpdating] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const close = () => setOpen(false);
-  const labEnabled =
-    !!document.querySelector('meta[name="flexo-gateway"][content="enabled"]') &&
-    !!document.querySelector('meta[name="flexo-import"][content="enabled"]');
+  const labEnabled = flexoLabEnabled();
   return (
     <div className="flexo-launch">
       <Database aria-hidden="true" size={18} />
@@ -70,9 +71,9 @@ export function FlexoPicker({ busy, onOpen }: Props) {
             busy={busy || updating}
             onUpdating={setUpdating}
             onCancel={close}
-            onOpen={(snapshot) => {
+            onOpen={(snapshot, shared) => {
               close();
-              onOpen(snapshot);
+              onOpen(snapshot, shared);
             }}
           />
         )}
@@ -261,41 +262,12 @@ function SnapshotDownload({
   busy: boolean;
 }) {
   const hint = useId();
-  const [failed, setFailed] = useState(false);
-  function download() {
-    try {
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(
-        new Blob([snapshot.text], { type: 'text/plain;charset=utf-8' }),
-      );
-      // Keep the URL alive while the browser starts downloading, even if the dialog closes.
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      link.href = url;
-      link.download = `model-${snapshot.commit.slice(0, 8)}.sysml`;
-      link.click();
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
-  }
   return (
     <div className="flexo-download">
       <p id={hint}>
         Saved source only. Local edits and layout stay in the editor.
       </p>
-      <Button
-        type="button"
-        variant="outline"
-        aria-describedby={hint}
-        disabled={busy}
-        onClick={download}
-      >
-        <Download aria-hidden="true" />
-        Download .sysml
-      </Button>
-      {failed && (
-        <p role="alert">Could not prepare the source download. Try again.</p>
-      )}
+      <FlexoSourceDownload version={snapshot} busy={busy} hint={hint} />
     </div>
   );
 }
@@ -408,6 +380,14 @@ function FlexoForm({
       )}
       {labEnabled && snapshot?.canExtend && (
         <SnapshotDownload snapshot={snapshot} busy={busy} />
+      )}
+      {labEnabled && snapshot?.canShareViews && (
+        <ViewPicker
+          key={snapshot.commit}
+          snapshot={snapshot}
+          disabled={busy}
+          onOpen={(view) => onOpen(snapshot, view)}
+        />
       )}
       <div className="dialog-actions">
         <Button variant="outline" disabled={busy} onClick={onCancel}>

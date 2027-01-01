@@ -51,6 +51,9 @@ import {
 } from '../entry/flexo-save-client';
 import { sourceDifference } from '../entry/flexo-difference';
 import type { StagedTransfer } from '../entry/flexo-transfer-client';
+import { sharedProject, type SharedView } from '../entry/flexo-layout-client';
+import { SaveLayout } from '../entry/FlexoViews';
+import type { ViewPresentation } from '$lib/workspace/views';
 import { FlexoPicker, type FlexoSnapshot } from '../entry/FlexoPicker';
 
 import { ProjectLauncher } from '../entry/ProjectLauncher';
@@ -81,6 +84,28 @@ function flexoOrigin(snapshot: FlexoSnapshot, blocked = false): ProjectOrigin {
     label: `Flexo copy · ${commit.slice(0, 8)} · ${blocked ? (snapshot.canResolve ? 'Save paused' : 'Reopen to save') : branchName}`,
     details: `Project ${projectName} (${project})\nBranch ${branchName} (${branch})\nCommit ${commit}`,
     blocked,
+  };
+}
+
+function viewOrigin(shared: SharedView): ProjectOrigin {
+  const { snapshot, revision } = shared;
+  return {
+    shared,
+    label:
+      'Shared view · ' +
+      snapshot.commit.slice(0, 8) +
+      ' · ' +
+      (revision.version
+        ? 'Layout ' + revision.version
+        : shared.retained
+          ? 'Local layout'
+          : 'Auto'),
+    details:
+      snapshot.projectName +
+      ' · ' +
+      snapshot.branchName +
+      ' · ' +
+      snapshot.commit,
   };
 }
 
@@ -134,7 +159,10 @@ export function Workbench({
   const [readySession, setReadySession] = useState<Workspace | null>(null);
   const [launcherOpen, setLauncherOpen] = useState(true);
   const [everOpened, setEverOpened] = useState(false);
+  const layoutRef =
+    useRef<() => ViewPresentation['positions'] | undefined>(null);
   const [origin, setOrigin] = useState<ProjectOrigin>('Local project');
+  const shared = typeof origin === 'string' ? undefined : origin.shared;
   const launcherTrigger = useRef<HTMLButtonElement>(null);
   const handledEntry = useRef<{ session: Workspace; id: number } | null>(null);
   const resumed = useRef(false);
@@ -618,8 +646,18 @@ export function Workbench({
     if (!replaceAllowed()) return;
     await open(await readProjectFiles(chosen));
   }
-  async function openFlexo(snapshot: FlexoSnapshot) {
+  async function openFlexo(snapshot: FlexoSnapshot, view?: SharedView) {
     if (!replaceAllowed()) return;
+    if (view) {
+      if (view.snapshot !== snapshot)
+        throw new Error('Reopen the selected branch.');
+      await open(sharedProject(view), {
+        origin: viewOrigin(view),
+        mode: 'diagram',
+        unsaved: true,
+      });
+      return;
+    }
     const name = snapshot.projectName.trim().slice(0, 120) || snapshot.project;
     await open(
       sourceProject(name, [{ name: 'generated.sysml', text: snapshot.text }]),
@@ -629,13 +667,14 @@ export function Workbench({
       },
     );
   }
-  function stageDrawingDraft(change: DrawingDraft) {
+  function stageDrawingDraft(change: DrawingDraft, fromHistory = false) {
     const session = workspace();
     const current = session.snapshot();
     if (
       !active ||
       launcherOpen ||
-      dialog !== 'drawing' ||
+      dialog !== (fromHistory ? null : 'drawing') ||
+      (fromHistory && !change.snapshot.canHistory) ||
       typeof origin === 'string' ||
       origin.snapshot !== change.snapshot ||
       origin.blocked ||
@@ -1051,7 +1090,9 @@ export function Workbench({
             ) && (
               <FlexoPicker
                 busy={state.busy || !readySession}
-                onOpen={(snapshot) => void run(() => openFlexo(snapshot))}
+                onOpen={(snapshot, view) =>
+                  void run(() => openFlexo(snapshot, view))
+                }
               />
             )
           }
@@ -1096,9 +1137,32 @@ export function Workbench({
               setError('');
               setDialog('drawing');
             }}
+            layout={
+              shared && (
+                <SaveLayout
+                  key={projectGeneration}
+                  shared={shared}
+                  state={state}
+                  positions={() => layoutRef.current?.()}
+                  onSaved={(revision) => {
+                    setOrigin((current) =>
+                      current === origin
+                        ? viewOrigin({ snapshot: shared.snapshot, revision })
+                        : current,
+                    );
+                    setMessage(
+                      'Layout ' +
+                        revision.version +
+                        ' saved on the gateway. The Flexo model is unchanged.',
+                    );
+                  }}
+                />
+              )
+            }
             onSaved={savedToFlexo}
             onBlocked={blockFlexoSave}
             onStage={stageTransfer}
+            onRevert={(draft) => stageDrawingDraft(draft, true)}
             onDownload={() => void run(download)}
             recovery={
               <RecoveryButton
@@ -1412,6 +1476,7 @@ export function Workbench({
                     }
                   >
                     <Diagram
+                      layoutRef={shared ? layoutRef : undefined}
                       authoring={{
                         model: state.model,
                         open: (pair) => {

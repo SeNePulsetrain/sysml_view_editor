@@ -2,10 +2,12 @@ import Type from 'typebox';
 import { validator } from '$lib/contracts/validation';
 import { sourceLimits } from '$lib/workspace/project';
 import {
+  loadFlexo,
   verifySourceSteps,
   flexoRevision,
   type FlexoSnapshot,
 } from './flexo-client';
+import { readHistory } from './flexo-history-client';
 import type { FlexoReview } from './flexo-save-client';
 import {
   transferSequence,
@@ -60,13 +62,13 @@ const readCheck = validator(
 
 export type Preview = {
   snapshot: FlexoSnapshot;
-  ticket: string;
+  ticket: string | null;
   transfer: Transfer | null;
   steps: number;
 };
 export type StagedTransfer = {
   base: FlexoSnapshot;
-  review: FlexoReview;
+  review: FlexoReview | { text: string };
   snapshot: FlexoSnapshot;
   text: string;
 };
@@ -122,10 +124,45 @@ function verifyProposal(
     throw new Error();
   return transfer;
 }
+// A concurrent editor can move the branch before the first review.
+// Without a gateway ticket only reconcile an ancestor proven by this
+// session's current, verified history. This does not move its checkpoint.
+async function reconcileUnreviewed(
+  base: FlexoSnapshot,
+  current: FlexoSnapshot,
+  local: string,
+  signal: AbortSignal,
+): Promise<Preview> {
+  if (
+    !base.canHistory ||
+    !current.canHistory ||
+    !current.canResolve ||
+    !structureChange(base.text, local)
+  )
+    throw new Error();
+  const { changes } = await readHistory(current, signal, []);
+  const index = changes.findIndex(
+    (change) => change.parent === base.commit && change.before === base.text,
+  );
+  if (index < 0) throw new Error();
+  const steps = changes.slice(0, index + 1).reverse();
+  return {
+    snapshot: current,
+    ticket: null,
+    steps: steps.length,
+    transfer:
+      transferSequence(
+        base.text,
+        local,
+        steps.map((step) => step.after),
+      ) ?? null,
+  };
+}
+
 export async function checkTransfer(
   base: FlexoSnapshot,
   current: FlexoSnapshot,
-  rejected: Pick<FlexoReview, 'text' | 'ticket'>,
+  rejected: Pick<FlexoReview, 'text' | 'ticket'> | { text: string },
   signal: AbortSignal,
 ): Promise<Preview> {
   try {
@@ -139,6 +176,8 @@ export async function checkTransfer(
       commit === base.commit
     )
       throw new Error();
+    if (!('ticket' in rejected))
+      return await reconcileUnreviewed(base, current, rejected.text, signal);
     const data = readCheck(
       await post(
         'check',
@@ -166,6 +205,23 @@ export async function acceptTransfer(
 ) {
   try {
     const { project, branch, commit } = snapshot;
+    if (ticket === null) {
+      const current = await loadFlexo(
+        {
+          project: { id: project, name: snapshot.projectName },
+          branch: { id: branch, name: snapshot.branchName },
+        },
+        signal,
+      );
+      if (
+        !current.snapshot?.canHistory ||
+        !current.snapshot.canResolve ||
+        current.snapshot.commit !== commit ||
+        current.snapshot.text !== snapshot.text
+      )
+        throw new Error();
+      return;
+    }
     const data = readReceipt(
       await post('accept', { project, branch, ticket }, signal),
     );

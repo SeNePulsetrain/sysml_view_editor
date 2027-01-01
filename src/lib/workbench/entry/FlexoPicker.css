@@ -125,3 +125,31 @@
   line-height: 1.55;
   margin: 6px 0 12px;
 }
+.flexo-views {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--sysml-border);
+  border-radius: var(--sysml-control-radius);
+}
+.flexo-views summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.flexo-views p {
+  margin: 8px 0;
+  font-size: 13px;
+}
+.flexo-view-versions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 14px 0;
+  font-size: 12px;
+}
+.flexo-view-versions span {
+  margin-right: auto;
+}
+.flexo-views [role='alert'] {
+  color: var(--sysml-error);
+}

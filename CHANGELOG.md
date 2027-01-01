@@ -6,6 +6,8 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Compare verified Flexo import revisions and stage eligible reversals as new changes. Preserve independent work when a peer saves before review.
+- Share versioned diagram positions on the opt-in lab gateway. Check retained positions across model changes before saving a new layout.
 - Keep labels on separate branch segments in named overview trees with multiple children.
 - Drag between compatible ports in a named interconnection diagram to preselect both endpoints for review. [Graphical authoring](docs/architecture/graphical-authoring.md)
 - Reduce startup transfers in the local Flexo gateway by compressing browser engines and revalidating public assets. Model responses remain uncached.

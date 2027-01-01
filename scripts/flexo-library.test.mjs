@@ -135,3 +135,36 @@ test('never falls back to the general reader on an empty or ambiguous library', 
   await checkpoint(slot('copy')).save(saved(1));
   await assert.rejects(openLibrary(library), /Duplicate/);
 });
+test('pin the checkpoint while reopening, then read the latest durable value after a save', async (t) => {
+  const { library } = await fixture(t);
+  const first = saved(1);
+  const updated = { ...first, commit: id(91), tag: '"v2"' };
+  let present = true;
+  const [session] = await openLibrary({
+    ...library,
+    original: {
+      ...library.original,
+      load: async () => (present ? library.original.load() : undefined),
+    },
+    open: async (journal) => {
+      // Losing the slot during open must never switch a restore into creation.
+      present = false;
+      const snapshot = await journal.load();
+      assert.deepEqual(snapshot, first);
+      present = true;
+      return {
+        project: snapshot.project,
+        load: journal.load,
+        save: journal.save,
+      };
+    },
+  });
+  await session.save(updated, first);
+  assert.deepEqual(await session.load(), updated);
+  // Also observe disappearance and another session's save after opening.
+  present = false;
+  assert.equal(await session.load(), undefined);
+  present = true;
+  await library.original.save({ ...updated, tag: '"v3"' }, updated);
+  assert.equal((await session.load()).tag, '"v3"');
+});
