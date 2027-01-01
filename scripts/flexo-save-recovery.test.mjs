@@ -309,3 +309,37 @@ test('a different branch, base, version, or second intervening commit cannot be 
   assert.deepEqual(await journal.pendingChange(), pending);
   assert.deepEqual(await journal.load(), saved);
 });
+
+test('a local checkpoint transfer cannot bypass an outstanding server save', async (t) => {
+  const { journal, directory } = await fixture(t);
+  const other = checkpoint(directory);
+  const pending = await journal.beginChange(saved, plan);
+  const next = { ...saved, commit: id(5), tag: '"next"', editable: plan.text };
+  await assert.rejects(other.save(next, saved), /pending change/);
+  await assert.rejects(
+    other.save(next, saved, { ...pending, attempt: id(11) }),
+    /pending change/,
+  );
+  assert.deepEqual(await journal.load(), saved);
+  assert.deepEqual(await journal.pendingChange(), pending);
+  await journal.save(next, saved, pending);
+  await journal.finishChange(pending);
+  assert.deepEqual(await journal.load(), next);
+});
+test('competing adoption and save preparation cannot both win', async (t) => {
+  const { journal, directory } = await fixture(t);
+  const next = { ...saved, commit: id(5), tag: '"next"', editable: plan.text };
+  const [start, transfer] = await Promise.allSettled([
+    journal.beginChange(saved, plan),
+    checkpoint(directory).save(next, saved),
+  ]);
+  assert.notEqual(start.status, transfer.status);
+  assert.deepEqual(
+    await journal.load(),
+    transfer.status === 'fulfilled' ? next : saved,
+  );
+  assert.deepEqual(
+    await journal.pendingChange(),
+    start.status === 'fulfilled' ? start.value : undefined,
+  );
+});

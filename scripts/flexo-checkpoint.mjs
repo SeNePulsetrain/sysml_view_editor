@@ -5,6 +5,7 @@ import {
   mkdir,
   readFile,
   rename,
+  rmdir,
   unlink,
   writeFile,
 } from 'node:fs/promises';
@@ -217,6 +218,20 @@ function changeLog(dir, load) {
   return { pendingChange, beginChange, finishChange };
 }
 
+// Atomic replacement protects readers. Serialize the preceding checks too,
+// including across processes opening the same private checkpoint. Never
+// break a lock automatically, even if a process appears to have exited.
+async function updateCheckpoint(dir, action) {
+  const lock = new URL('checkpoint.lock/', dir);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await mkdir(lock, { mode: 0o700 });
+  try {
+    return await action();
+  } finally {
+    await rmdir(lock);
+  }
+}
+
 // Private launch state, never a project file. A missing file starts a new
 // exercise. A damaged or stale file must not cause another project to open.
 export function checkpoint(
@@ -249,9 +264,26 @@ export function checkpoint(
     const data = await readPrivate(intent);
     return data === undefined ? undefined : validIntent(data);
   }
-  async function save(next, previous) {
+  const log = changeLog(dir, load);
+  async function save(next, previous, pendingChange) {
     validate(next);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (previous?.version === 2) {
+      assert.deepEqual(
+        await log.pendingChange(),
+        pendingChange,
+        'Unexpected pending change',
+      );
+      if (pendingChange) {
+        assert.ok(
+          pendingChange.project === previous.project &&
+            pendingChange.branch === previous.branch &&
+            pendingChange.commit === previous.commit &&
+            pendingChange.tag === previous.tag &&
+            pendingChange.text === next.editable,
+          'Unrelated pending change',
+        );
+      }
+    }
     if (previous)
       assert.deepEqual(
         await load(),
@@ -279,5 +311,17 @@ export function checkpoint(
       });
     }
   }
-  return { load, save, begin, pending, ...changeLog(dir, load) };
+  const exclusive =
+    (action) =>
+    (...args) =>
+      updateCheckpoint(dir, () => action(...args));
+  return {
+    load,
+    save: exclusive(save),
+    begin: exclusive(begin),
+    pending,
+    pendingChange: log.pendingChange,
+    beginChange: exclusive(log.beginChange),
+    finishChange: exclusive(log.finishChange),
+  };
 }

@@ -69,6 +69,6 @@ export async function recoverChange(
     'Branch changed during recovery',
   );
   const next = record(target, checked, base, saved.seed, saved.importText);
-  await config.journal.save(next, saved);
+  await config.journal.save(next, saved, pending);
   return next;
 }

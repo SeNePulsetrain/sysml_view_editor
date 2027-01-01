@@ -169,6 +169,8 @@ Local Linux Chromium results do not establish Safari behavior. Before release, r
 
 ## Flexo exercise
 
+Run `node --test scripts/flexo-checkpoint.test.mjs scripts/flexo-save-recovery.test.mjs` to exercise local contention. Only one replacement based on the same checkpoint can win. A pending save blocks adoption, a mismatched operation cannot replace it and an existing lock survives a failed attempt.
+
 Run `node scripts/check-flexo-transfer.mjs` with the local converter on port 5182 to check the [conflict choices](../README.md#resolve-a-rejected-lab-save) against synthetic graphs and Toolkit. The matrix covers same-field conflicts, independent edits, additions, matching changes, name collisions and rejection of a substituted ID or hidden field. A four-commit sequence checks successive renames and an altered intermediate graph. This check needs no writable server.
 
 Run `npm run test:e2e -- --project=functional flexo-save.spec.ts` to check the local comparison, keyboard dismissal, explicit draft choices, rejected adoption and separate confirmation with an intercepted gateway and the actual editor engines.

@@ -485,10 +485,10 @@ async function openDrawing(config, initialText, plan) {
   saved = initial.saved ?? saved;
   const { target, before, seed } = initial;
   let base = initial.base;
-  async function remember(snapshot) {
+  async function remember(snapshot, pending) {
     if (!journal) return;
     const next = record(target, snapshot, base, seed, importText);
-    await journal.save(next, saved);
+    await journal.save(next, saved, pending);
     saved = next;
   }
   if (!saved) await remember(before);
@@ -554,7 +554,7 @@ async function openDrawing(config, initialText, plan) {
       const current = await target.version();
       assert.ok(current.head === head && current.tag !== base.tag);
       base = current;
-      await remember(next);
+      await remember(next, pending);
       if (pending) await journal.finishChange(pending);
       return next;
     },

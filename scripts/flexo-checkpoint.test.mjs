@@ -245,3 +245,43 @@ test('refuses a corrupted import seed, swapped owner or edited original name', a
     await assert.rejects(journal.load());
   }
 });
+
+test('two sessions cannot both replace the same checkpoint', async (t) => {
+  const dir = await scratch(t);
+  const first = record(target, state, version, seed);
+  await checkpoint(dir).save(first);
+  const candidates = Array.from({ length: 6 }, (_, i) =>
+    record(
+      target,
+      {
+        ...state,
+        commit: id(i + 10),
+        editable: drawing.replace('part mark :', 'part endDot' + i + ' :'),
+      },
+      { head: id(i + 10), tag: '"strong-' + (i + 2) + '"' },
+      seed,
+    ),
+  );
+  const outcomes = await Promise.allSettled(
+    candidates.map(async (next) => {
+      await checkpoint(dir).save(next, first);
+      return next;
+    }),
+  );
+  const winners = outcomes.filter((o) => o.status === 'fulfilled');
+  assert.equal(winners.length, 1);
+  assert.deepEqual(await checkpoint(dir).load(), winners[0].value);
+});
+
+test('an existing checkpoint lock is never taken over or removed', async (t) => {
+  const dir = await scratch(t);
+  const first = record(target, state, version, seed);
+  const journal = checkpoint(dir);
+  await journal.save(first);
+  const lock = new URL('checkpoint.lock/', dir);
+  await mkdir(lock);
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(journal.save(first, first), { code: 'EEXIST' });
+    assert.deepEqual(await journal.load(), first);
+  }
+});

@@ -6,6 +6,7 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Serialize local Flexo checkpoint updates across sessions and prevent a pending save from being replaced by a transfer.
 - In checkpointed structure sessions, review a rejected edit against up to four verified successors, choose a local draft and request fresh approval before saving again.
 - After a stale or busy Flexo save, compare the local draft with a fresh branch snapshot in the save dialog. The comparison is read-only.
 - When a concurrent save locks the branch, the Flexo lab keeps local edits and asks the user to reopen the branch. A failed verification after a save still requires recovery.
