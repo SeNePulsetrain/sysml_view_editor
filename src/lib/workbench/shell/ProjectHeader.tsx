@@ -6,6 +6,7 @@ import type { WorkspaceState } from '$lib/workspace/createWorkspace';
 import { Brand } from '../entry/Brand';
 import { DrawingButton } from '../entry/FlexoDrawingForm';
 import type { DrawingControls } from '../entry/flexo-save-client';
+import type { StagedTransfer } from '../entry/flexo-transfer-client';
 import { FlexoSave } from '../entry/FlexoSave';
 import type { FlexoSnapshot } from '../entry/FlexoPicker';
 import { EditorTour } from './EditorTour';
@@ -32,6 +33,7 @@ export function ProjectHeader({
   onDownload,
   onSaved,
   onBlocked,
+  onStage,
   drawing,
   onEditDrawing,
 }: {
@@ -47,6 +49,7 @@ export function ProjectHeader({
   onDownload: () => void;
   onSaved: (commit: string, text: string) => void;
   onBlocked: () => void;
+  onStage: (change: StagedTransfer) => void;
   drawing?: DrawingControls;
   onEditDrawing: () => void;
 }) {
@@ -115,6 +118,7 @@ export function ProjectHeader({
               onSaved={onSaved}
               blocked={!!origin.blocked}
               onBlocked={onBlocked}
+              onStage={onStage}
             />
           )}
         <Button

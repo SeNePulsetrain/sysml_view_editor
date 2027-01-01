@@ -83,6 +83,12 @@ async function posted(req) {
 async function serveDrawingPost(req, res, config) {
   const { drawings } = config;
   const importer = drawings && config.importer;
+  const transferAction =
+    req.url === '/flexo-api/transfer/check'
+      ? 'checkTransfer'
+      : req.url === '/flexo-api/transfer/accept'
+        ? 'acceptTransfer'
+        : undefined;
   const importAction =
     req.url === '/flexo-api/import/review'
       ? 'review'
@@ -92,7 +98,8 @@ async function serveDrawingPost(req, res, config) {
   if (
     importAction
       ? !importer
-      : !['/flexo-api/review', '/flexo-api/commit'].includes(req.url)
+      : !transferAction &&
+        !['/flexo-api/review', '/flexo-api/commit'].includes(req.url)
   )
     return res.writeHead(405, { Allow: 'GET' }).end();
   if (
@@ -106,14 +113,20 @@ async function serveDrawingPost(req, res, config) {
   const review = req.url === '/flexo-api/review';
   const drawing = drawings
     ? drawings.find((item) =>
-        review ? item.project === body.project : item.ownsTicket(body.ticket),
+        review || transferAction
+          ? item.project === body.project
+          : item.ownsTicket(body.ticket),
       )
     : config.drawing;
-  if (!drawing)
+  if (!drawing || (transferAction && !drawing[transferAction]))
     return send(res, 409, {
       error: 'Unknown drawing or expired review. Reopen the project.',
     });
-  const action = review ? drawing.review : drawing.confirm;
+  const action = transferAction
+    ? drawing[transferAction]
+    : review
+      ? drawing.review
+      : drawing.confirm;
   return send(res, 200, await action(body));
 }
 
@@ -174,6 +187,9 @@ function sendSnapshot(res, data, drawing) {
       canRename: true,
       ...(drawing.canAppend ? { canAppend: true, canRetype: true } : {}),
       ...(drawing.canExtend ? { canExtend: true } : {}),
+      ...(drawing.checkTransfer && drawing.canExtend
+        ? { canResolve: true }
+        : {}),
     });
   send(res, 200, data);
 }

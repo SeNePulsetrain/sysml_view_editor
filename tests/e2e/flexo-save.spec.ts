@@ -202,6 +202,7 @@ async function openDrawing(
     canAppend?: true;
     canRetype?: true;
     canExtend?: true;
+    canResolve?: true;
     fixture?: 'frame' | 'garden';
     reviews?: Review[];
     failure?: 'stale' | 'busy' | 'lost';
@@ -253,6 +254,7 @@ async function openDrawing(
           canAppend: options.canAppend,
           canRetype: options.canRetype,
           canExtend: options.canExtend,
+          canResolve: options.canResolve,
         },
       });
     }
@@ -264,7 +266,7 @@ async function openDrawing(
           ticket: tickets[reviews++],
           project,
           branch,
-          ...changes[committed],
+          ...changes[options.canResolve ? reviews - 1 : committed],
         },
       });
     }
@@ -1252,4 +1254,189 @@ test('Flexo structure starts from an empty Garden root and owns the first qualif
     reviewPost(secondCommit, measured),
     commitPost(2),
   ]);
+});
+async function rejectedTransfer(
+  page: Page,
+  mode: 'conflict' | 'independent' | 'same',
+  fail = false,
+) {
+  const change: Review = { ...first, kind: 'rename', owner: 'Canvas' };
+  const next = {
+    ...change,
+    commit: firstCommit,
+    oldName: mode === 'conflict' ? 'remoteMark' : 'mark',
+  };
+  const { text, firstText, source, posts } = await openDrawing(page, {
+    canAppend: true,
+    canRetype: true,
+    canExtend: true,
+    canResolve: true,
+    reviews: [change, next],
+  });
+  const remote =
+    mode === 'same'
+      ? firstText
+      : mode === 'conflict'
+        ? text.replace('part mark :', 'part remoteMark :')
+        : text.replace('part label :', 'part remoteLabel :');
+  const result =
+    mode === 'independent'
+      ? firstText.replace('part label :', 'part remoteLabel :')
+      : firstText;
+  const ticket = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const current = { project, branch, commit: firstCommit };
+  const notation = remote.replaceAll(' : Dot;', ' : Drawing::Dot;');
+  await page.route('**/flexo-api/**/snapshot', (route) =>
+    route.fulfill({
+      json: { ...current, text: notation, count: 19, pages: 7 },
+    }),
+  );
+  let saves = 0;
+  await page.route('**/flexo-api/commit', (route) => {
+    posts.push({
+      path: '/flexo-api/commit',
+      body: route.request().postDataJSON(),
+    });
+    return saves++ === 0
+      ? route.fulfill({ status: 412, json: { error: 'Branch moved' } })
+      : route.fulfill({ json: { commit: secondCommit } });
+  });
+  const requests: string[] = [];
+  await page.route('**/flexo-api/transfer/*', (route) => {
+    const req = route.request();
+    expect(req.method()).toBe('POST');
+    expect(req.headers()['x-flexo-client']).toBe('editor');
+    const action = new URL(req.url()).pathname.split('/').pop()!;
+    requests.push(action);
+    if (action === 'check') {
+      expect(req.postDataJSON()).toEqual({
+        ...current,
+        base: commit,
+        ticket: tickets[0],
+      });
+      return route.fulfill({
+        json: {
+          ...current,
+          base: commit,
+          ticket,
+          notation,
+          text: remote,
+          local: firstText,
+          transfer: { kind: mode, text: result },
+        },
+      });
+    }
+    expect(req.postDataJSON()).toEqual({ project, branch, ticket });
+    if (fail) return route.fulfill({ status: 409, json: { error: 'private' } });
+    return route.fulfill({ json: { ...current, ticket } });
+  });
+  await apply(page, firstText, change.newName);
+  await preview(page, change);
+  await button(page, 'Confirm rename').click();
+  await button(page, 'Compare with Flexo').click();
+  await button(page, 'Check transfer').click();
+  await expect(button(page, 'Use Flexo source')).toBeVisible();
+  await expect(saveDialog(page)).toContainText('verified editable source');
+  await expect(saveDialog(page)).not.toContainText('Drawing::Dot');
+  expect(requests).toEqual(['check']);
+  expect(posts).toEqual([reviewPost(commit, firstText), commitPost(0)]);
+  return { source, firstText, remote, result, next, posts, requests };
+}
+
+test('transfer an independent edit as a draft and require another review before writing', async ({
+  page,
+}) => {
+  const { source, result, next, posts, requests } = await rejectedTransfer(
+    page,
+    'independent',
+  );
+  await expect(saveDialog(page)).toContainText('different');
+  await button(page, 'Keep my change').click();
+  await expect(saveDialog(page)).not.toBeVisible();
+  await expect(source).toHaveSource(result);
+  await expectPart(page, 'label');
+  expect(requests).toEqual(['check', 'accept']);
+  expect(posts).toHaveLength(2);
+  await button(page, 'Apply source').click();
+  await expectPart(page, 'remoteLabel');
+  await expectPart(page, 'pointMarker');
+  await preview(page, next);
+  expect(posts.at(-1)).toEqual(reviewPost(firstCommit, result));
+  await confirmSave(page, secondCommit);
+  expect(posts.at(-1)).toEqual(commitPost(1));
+});
+
+test('transfer offers an explicit choice on the same field and can keep the server source locally', async ({
+  page,
+}) => {
+  const { source, remote, posts } = await rejectedTransfer(page, 'conflict');
+  await expect(saveDialog(page)).toContainText('same field');
+  await button(page, 'Use Flexo source').click();
+  await expect(source).toHaveSource(remote);
+  await expectPart(page, 'pointMarker');
+  await button(page, 'Apply source').click();
+  await expectPart(page, 'remoteMark');
+  expect(posts).toHaveLength(2);
+});
+
+test('transfer recognizes identical changes without creating another commit', async ({
+  page,
+}) => {
+  const { source, remote, posts } = await rejectedTransfer(page, 'same');
+  await expect(button(page, 'Keep my change')).toHaveCount(0);
+  await button(page, 'Use Flexo source').click();
+  await expect(page.getByRole('banner')).toContainText(firstCommit.slice(0, 8));
+  await expect(source).toHaveSource(remote);
+  await expect(button(page, 'Apply source')).toBeDisabled();
+  expect(posts).toHaveLength(2);
+});
+
+test('a stale transfer acceptance keeps the original draft and prevents another save', async ({
+  page,
+}) => {
+  const { source, firstText, requests, posts } = await rejectedTransfer(
+    page,
+    'conflict',
+    true,
+  );
+  await button(page, 'Keep my change').click();
+  await expect(saveDialog(page)).toContainText('Could not confirm');
+  await expect(button(page, 'Keep my change')).toHaveCount(0);
+  await button(page, 'Cancel').click();
+  await expect(source).toHaveSource(firstText);
+  await expect(page.getByRole('banner')).toContainText(commit.slice(0, 8));
+  await expect(button(page, 'Save to Flexo')).toHaveCount(0);
+  await expect(button(page, 'Resolve conflict')).toBeEnabled();
+  expect(requests).toEqual(['check', 'accept']);
+  expect(posts).toHaveLength(2);
+});
+test('transfer stays available after Escape and requires another comparison before acceptance', async ({
+  page,
+}) => {
+  const { source, firstText, requests, posts, next } = await rejectedTransfer(
+    page,
+    'conflict',
+  );
+  await page.keyboard.press('Escape');
+  const resolve = button(page, 'Resolve conflict');
+  await expect(resolve).toBeFocused({ timeout: 5000 });
+  await expect(button(page, 'Save to Flexo')).toHaveCount(0);
+  await expect(source).toHaveSource(firstText);
+  const original = await downloadProject(page);
+  await resolve.focus();
+  await page.keyboard.press('Enter');
+  await expect(button(page, 'Keep my change')).toHaveCount(0);
+  await button(page, 'Compare with Flexo').click();
+  await button(page, 'Check transfer').click();
+  await expect(button(page, 'Keep my change')).toBeVisible();
+  await button(page, 'Keep my change').click();
+  await expect(source).toHaveSource(firstText);
+  await expect(source).toBeFocused();
+  expect((await downloadProject(page)).bundle).toEqual(original.bundle);
+  expect(requests).toEqual(['check', 'check', 'accept']);
+  expect(posts).toHaveLength(2);
+  await preview(page, next);
+  expect(posts.at(-1)).toEqual(reviewPost(firstCommit, firstText));
+  await confirmSave(page, secondCommit);
+  expect(posts.at(-1)).toEqual(commitPost(1));
 });

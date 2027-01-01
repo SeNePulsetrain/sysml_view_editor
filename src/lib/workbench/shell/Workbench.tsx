@@ -46,7 +46,10 @@ import {
   drawingControls,
   prepareDrawingDraft,
   type DrawingDraft,
+  matchesReview,
 } from '../entry/flexo-save-client';
+import { sourceDifference } from '../entry/flexo-difference';
+import type { StagedTransfer } from '../entry/flexo-transfer-client';
 import { FlexoPicker, type FlexoSnapshot } from '../entry/FlexoPicker';
 
 import { ProjectLauncher } from '../entry/ProjectLauncher';
@@ -74,7 +77,7 @@ function flexoOrigin(snapshot: FlexoSnapshot, blocked = false): ProjectOrigin {
   const { projectName, branchName, commit, project, branch } = snapshot;
   return {
     snapshot: snapshot.canRename ? snapshot : undefined,
-    label: `Flexo copy · ${commit.slice(0, 8)} · ${blocked ? 'Reopen to save' : branchName}`,
+    label: `Flexo copy · ${commit.slice(0, 8)} · ${blocked ? (snapshot.canResolve ? 'Save paused' : 'Reopen to save') : branchName}`,
     details: `Project ${projectName} (${project})\nBranch ${branchName} (${branch})\nCommit ${commit}`,
     blocked,
   };
@@ -653,6 +656,45 @@ export function Workbench({
     setDialog(null);
     setMessage('Prepared a local draft in generated.sysml.');
   }
+  function stageTransfer({ base, snapshot, review, text }: StagedTransfer) {
+    const session = workspace();
+    const current = session.snapshot();
+    if (
+      !active ||
+      launcherOpen ||
+      typeof origin === 'string' ||
+      !origin.blocked ||
+      origin.snapshot !== base ||
+      current.busy ||
+      !current.project ||
+      current.project !== state.project ||
+      current.unapplied ||
+      !matchesReview(current.project, review)
+    )
+      throw new Error(
+        'Your local copy changed. Keep a copy and reopen the Flexo branch.',
+      );
+    const draft = text !== review.text;
+    if (draft) session.updateDraft('generated.sysml', text);
+    setFile('generated.sysml');
+    showSourcePanel();
+    const delta = sourceDifference(text, draft ? review.text : snapshot.text);
+    const start = delta?.start ?? 0;
+    setFocusRange({
+      file: 'generated.sysml',
+      start,
+      end: start + (delta?.local.length ?? 0),
+      focus: true,
+    });
+    setOrigin(flexoOrigin(snapshot));
+    setMessage(
+      draft
+        ? 'Updated the local base. Review the draft and apply the source.'
+        : text === snapshot.text
+          ? 'Your local source matches Flexo. No save is needed.'
+          : 'Updated the local base. Use Save to Flexo to review your change again.',
+    );
+  }
   function savedToFlexo(commit: string, text: string) {
     if (typeof origin === 'string' || !origin.snapshot) return;
     // The verified text becomes the next comparison base. Local drafts, layout
@@ -1053,6 +1095,7 @@ export function Workbench({
             }}
             onSaved={savedToFlexo}
             onBlocked={blockFlexoSave}
+            onStage={stageTransfer}
             onDownload={() => void run(download)}
             recovery={
               <RecoveryButton

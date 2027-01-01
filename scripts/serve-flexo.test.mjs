@@ -330,3 +330,50 @@ test('only an opted-in library exposes import actions on the same origin', async
   assert.deepEqual(calls, [draft, ticket]);
   assert.deepEqual(upstream, []);
 });
+
+test('transfer routes are local to the selected drawing and never fall through to Flexo', async (t) => {
+  const records = [];
+  const drawing = {
+    project,
+    checkTransfer: async (body) => {
+      records.push(['check', body]);
+      return { ticket: 'preview' };
+    },
+    acceptTransfer: async (body) => {
+      records.push(['accept', body]);
+      return { commit: 'advanced' };
+    },
+  };
+  const { url, calls } = await gateway(t, undefined, [
+    { project: 'other' },
+    drawing,
+  ]);
+  const post = (path, body, origin = url) =>
+    fetch(url + '/flexo-api/transfer/' + path, {
+      method: 'POST',
+      headers: { ...headers, origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  for (const path of ['check', 'accept']) {
+    assert.equal(
+      (await post(path, { project }, 'https://example.org')).status,
+      403,
+    );
+    assert.equal((await post(path, { project: 'other' })).status, 409);
+    assert.equal((await post(path, { project: 'missing' })).status, 409);
+  }
+  assert.equal((await post('accept?alias=external', { project })).status, 405);
+  assert.deepEqual(records, []);
+  assert.deepEqual(await (await post('check', { project })).json(), {
+    ticket: 'preview',
+  });
+  assert.deepEqual(
+    await (await post('accept', { project, ticket: 'preview' })).json(),
+    { commit: 'advanced' },
+  );
+  assert.deepEqual(records, [
+    ['check', { project }],
+    ['accept', { project, ticket: 'preview' }],
+  ]);
+  assert.deepEqual(calls, []);
+});

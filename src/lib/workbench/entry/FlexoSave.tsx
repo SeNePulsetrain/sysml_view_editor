@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { CloudUpload } from 'lucide-react';
+import { CloudUpload, GitCompareArrows } from 'lucide-react';
 import { Button } from '$lib/ui/primitives/button';
 import {
   Dialog,
@@ -20,6 +20,7 @@ import {
   type FlexoReview,
 } from './flexo-save-client';
 import { FlexoComparison } from './FlexoComparison';
+import type { StagedTransfer } from './flexo-transfer-client';
 import './FlexoSave.css';
 
 type Props = {
@@ -29,17 +30,29 @@ type Props = {
   onSaved: (commit: string, text: string) => void;
   blocked: boolean;
   onBlocked: () => void;
+  onStage: (change: StagedTransfer) => void;
 };
 type State =
-  | { stage: 'closed' }
+  | { stage: 'closed'; previous?: Extract<State, { stage: 'error' }> }
   | { stage: 'loading'; kind: ChangeKind }
   | { stage: 'review' | 'saving'; review: FlexoReview }
-  | { stage: 'error'; message: string; kind: ChangeKind; conflict: boolean };
+  | {
+      stage: 'error';
+      message: string;
+      kind: ChangeKind;
+      conflict: boolean;
+      rejected?: FlexoReview;
+    };
 
-function failure(error: unknown, kind: ChangeKind): State {
+function failure(
+  error: unknown,
+  kind: ChangeKind,
+  rejected?: FlexoReview,
+): State {
   return {
     stage: 'error',
     conflict: error instanceof FlexoConflictError,
+    rejected: error instanceof FlexoConflictError ? rejected : undefined,
     kind,
     message:
       error instanceof Error
@@ -67,16 +80,25 @@ function useSave({
     },
     [],
   );
-  function fail(error: unknown, kind: ChangeKind) {
+  function fail(error: unknown, kind: ChangeKind, review?: FlexoReview) {
     if (error instanceof FlexoBlockedError) onBlocked();
-    setState(failure(error, kind));
+    setState(failure(error, kind, review));
   }
 
   async function toggle(open: boolean) {
     if (pendingCommit.current) return;
     request.current?.abort();
-    if (!open || busy || blocked) {
-      setState({ stage: 'closed' });
+    if (!open) {
+      const previous =
+        state.stage === 'error' && state.rejected && snapshot.canResolve
+          ? state
+          : undefined;
+      setState({ stage: 'closed', previous });
+      return;
+    }
+    if (busy) return;
+    if (blocked) {
+      if (state.stage === 'closed' && state.previous) setState(state.previous);
       return;
     }
     const controller = new AbortController();
@@ -115,7 +137,7 @@ function useSave({
       setState({ stage: 'saving', review: state.review });
       commit = await commitChange(state.review, signal);
     } catch (error) {
-      if (!signal.aborted) fail(error, state.review.kind);
+      if (!signal.aborted) fail(error, state.review.kind, state.review);
       return;
     } finally {
       pendingCommit.current = null;
@@ -236,9 +258,18 @@ const confirmLabel = {
   retype: 'Confirm type change',
 };
 
-function SaveDialog(props: Props) {
-  const { state, toggle, confirm } = useSave(props);
-  const saving = state.stage === 'saving';
+function dialogState(props: Props, state: State) {
+  const error =
+    state.stage === 'error'
+      ? state
+      : state.stage === 'closed'
+        ? state.previous
+        : undefined;
+  const resolving = Boolean(props.snapshot.canResolve && error?.rejected);
+  const rejected =
+    resolving && error?.rejected && matchesReview(props.project, error.rejected)
+      ? error.rejected
+      : undefined;
   const kind =
     'review' in state
       ? state.review.kind
@@ -247,25 +278,48 @@ function SaveDialog(props: Props) {
         : state.kind;
   const changed =
     state.stage === 'review' && !matchesReview(props.project, state.review);
+  const label = resolving ? 'Resolve conflict' : 'Save to Flexo';
+  const disabled = props.busy || (props.blocked && !resolving);
+  const title =
+    props.blocked && !resolving
+      ? 'Reopen the Flexo branch to save again'
+      : label;
+  return { rejected, kind, changed, resolving, label, title, disabled };
+}
+
+function SaveDialog(props: Props) {
+  const { state, toggle, confirm } = useSave(props);
+  const saving = state.stage === 'saving';
+  const [adopting, setAdopting] = useState(false);
+  const { rejected, kind, changed, resolving, label, title, disabled } =
+    dialogState(props, state);
   return (
-    <Dialog open={state.stage !== 'closed'} onOpenChange={toggle}>
+    <Dialog
+      open={state.stage !== 'closed'}
+      onOpenChange={(open) => {
+        if (!adopting) void toggle(open);
+      }}
+    >
       <DialogTrigger asChild>
         <Button
           variant="outline"
-          aria-label="Save to Flexo"
-          title={
-            props.blocked
-              ? 'Reopen the Flexo branch to save again'
-              : 'Save to Flexo'
-          }
+          aria-label={label}
+          title={title}
           className="flexo-save-button"
-          disabled={props.busy || props.blocked}
+          disabled={disabled}
         >
-          <CloudUpload aria-hidden="true" />
-          <span className="button-label">Save to Flexo</span>
+          {resolving ? (
+            <GitCompareArrows aria-hidden="true" />
+          ) : (
+            <CloudUpload aria-hidden="true" />
+          )}
+          <span className="button-label">{label}</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="app-dialog" showCloseButton={!saving}>
+      <DialogContent
+        className="app-dialog"
+        showCloseButton={!saving && !adopting}
+      >
         <DialogTitle>Save to Flexo</DialogTitle>
         <div className="flexo-rename">
           <DialogDescription>
@@ -286,7 +340,11 @@ function SaveDialog(props: Props) {
           )}
           {state.stage === 'error' && (
             <div className="entry-error" role="alert">
-              {state.message}
+              {resolving
+                ? rejected
+                  ? 'The branch moved or is busy. Compare your edit with the latest Flexo commit.'
+                  : 'Your source has changed since the conflict. Restore the reviewed edit to transfer it or download your work before reopening the branch.'
+                : state.message}
             </div>
           )}
           {state.stage === 'error' &&
@@ -295,6 +353,16 @@ function SaveDialog(props: Props) {
               <FlexoComparison
                 base={props.snapshot}
                 local={props.project.drafts[0].text}
+                resolution={
+                  rejected
+                    ? {
+                        review: rejected,
+                        adopting,
+                        onAdopting: setAdopting,
+                        onStage: props.onStage,
+                      }
+                    : undefined
+                }
               />
             )}
           {saving && (
@@ -303,22 +371,24 @@ function SaveDialog(props: Props) {
           <div className="dialog-actions">
             <Button
               variant="outline"
-              disabled={saving}
+              disabled={saving || adopting}
               onClick={() => toggle(false)}
             >
               Cancel
             </Button>
-            <Button
-              disabled={
-                state.stage !== 'review' ||
-                props.busy ||
-                props.blocked ||
-                changed
-              }
-              onClick={() => void confirm()}
-            >
-              {confirmLabel[kind]}
-            </Button>
+            {!resolving && (
+              <Button
+                disabled={
+                  state.stage !== 'review' ||
+                  props.busy ||
+                  props.blocked ||
+                  changed
+                }
+                onClick={() => void confirm()}
+              >
+                {confirmLabel[kind]}
+              </Button>
+            )}
           </div>
         </div>
       </DialogContent>

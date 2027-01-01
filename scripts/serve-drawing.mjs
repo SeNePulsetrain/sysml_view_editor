@@ -36,6 +36,8 @@ import {
   receiptSuffix,
   verifyReceipt,
 } from './flexo-save-recovery.mjs';
+import { previewTransfer } from './flexo-transfer.mjs';
+import { transferSession } from './flexo-transfer-session.mjs';
 import { createFlexoServer } from './serve-flexo.mjs';
 
 import { BranchBusyError, DrawingError } from './flexo-errors.mjs';
@@ -61,10 +63,22 @@ function matches(body, names) {
 
 // Only server-produced changes cross this boundary. The browser never supplies a
 // graph, destination or conditional header when confirming a reviewed change.
-export function drawingSession(before, publish, prepare = prepareRename) {
+export function drawingSession(
+  before,
+  publish,
+  prepare = prepareRename,
+  resolution,
+) {
   const { project, branch } = before;
   const tickets = new Map();
   let state = 'ready';
+  const transfer = resolution
+    ? transferSession(project, branch, resolution, (next) => {
+        tickets.clear();
+        before = next;
+        state = 'ready';
+      })
+    : undefined;
   function ready() {
     if (state === 'unknown') throw unknown();
     if (state === 'busy') throw new BranchBusyError();
@@ -133,10 +147,12 @@ export function drawingSession(before, publish, prepare = prepareRename) {
     } catch (error) {
       if (error instanceof BranchBusyError) {
         state = 'busy';
+        transfer?.block(before, entry.plan, body.ticket);
         throw error;
       }
       if (error instanceof DrawingError && error.status === 412) {
         state = 'stale';
+        transfer?.block(before, entry.plan, body.ticket);
         throw conflict();
       }
       state = 'unknown';
@@ -149,6 +165,12 @@ export function drawingSession(before, publish, prepare = prepareRename) {
     review,
     confirm,
     ownsTicket: (ticket) => tickets.has(ticket),
+    ...(transfer
+      ? {
+          checkTransfer: transfer.checkTransfer,
+          acceptTransfer: transfer.acceptTransfer,
+        }
+      : {}),
     editableSource: (s) =>
       state === 'ready' &&
       s.project === project &&
@@ -469,6 +491,39 @@ async function openDrawing(config, initialText, plan) {
     saved = next;
   }
   if (!saved) await remember(before);
+  const resolution = config.structure &&
+    saved && {
+      async inspect(previous, rejected, commit) {
+        const version = await target.version();
+        assert.equal(version.head, uuid(commit));
+        if (saved.version === 2)
+          assert.equal(await journal.pendingChange(), undefined);
+        const current = await readDrawing(config, target);
+        const history = await (
+          await request(target.root + '/commits/' + version.head)
+        ).json();
+        const proposal = await previewTransfer(
+          previous,
+          rejected,
+          base,
+          version,
+          current,
+          history,
+          config.converter,
+        );
+        await verifyStableBranch(target, version);
+        return { ...proposal, version };
+      },
+      async adopt({ next, version }) {
+        if (saved.version === 2)
+          assert.equal(await journal.pendingChange(), undefined);
+        await verifyStableBranch(target, version);
+        const checkpoint = record(target, next, version, seed, importText);
+        await journal.save(checkpoint, saved);
+        base = version;
+        saved = checkpoint;
+      },
+    };
   const session = drawingSession(
     before,
     async (plan, previous) => {
@@ -500,6 +555,7 @@ async function openDrawing(config, initialText, plan) {
       config.structure
         ? prepareStructure(snapshot, text, config.converter)
         : prepareChange(snapshot, text, config.converter),
+    resolution,
   );
   return {
     ...session,

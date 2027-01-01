@@ -471,3 +471,49 @@ export function structureChange(
     }
   }
 }
+
+export type Transfer = {
+  kind: 'independent' | 'conflict' | 'same';
+  text: string;
+};
+
+// Only replay a single verified edit on a single successor. The gateway also
+// checks element identities and the complete server graph before adoption.
+export function transferChange(
+  base: string,
+  local: string,
+  current: string,
+): Transfer | undefined {
+  const edit = structureChange(base, local);
+  const other = structureChange(base, current);
+  const origin = parse(base);
+  const latest = parse(current);
+  if (!edit || !other || !origin || !latest) return;
+  if (local === current) return { kind: 'same', text: current };
+  const sameMember =
+    edit.oldName !== null &&
+    other.owner === edit.owner &&
+    other.oldName === edit.oldName;
+  const conflict = sameMember && other.kind === edit.kind;
+  const replay = sameMember ? followMember(edit, other) : edit;
+  // For an addition the short and package-qualified type names are distinct
+  // spellings. Recover the exact spelling from the source that was reviewed.
+  const qualified = draft(origin, base, edit, true)?.text === local;
+  if (!qualified && draft(origin, base, edit, false)?.text !== local) return;
+  const text = draft(latest, current, replay, qualified)?.text;
+  if (!text || !structureChange(current, text)) return;
+  return { kind: conflict ? 'conflict' : 'independent', text };
+}
+
+function followMember(
+  edit: StructureEdit,
+  other: StructureEdit,
+): StructureEdit {
+  return {
+    ...edit,
+    oldName: other.newName,
+    oldType: other.newType,
+    newName: edit.kind === 'rename' ? edit.newName : other.newName,
+    newType: edit.kind === 'rename' ? other.newType : edit.newType,
+  };
+}

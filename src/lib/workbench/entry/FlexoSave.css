@@ -137,3 +137,33 @@
   background: color-mix(in srgb, var(--sysml-accent) 12%, var(--sysml-surface));
   font-weight: 600;
 }
+
+.flexo-transfer {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--sysml-border);
+  border-radius: var(--sysml-control-radius);
+}
+.flexo-transfer p {
+  margin: 6px 0 12px;
+}
+.flexo-transfer details {
+  margin: 8px 0;
+}
+.flexo-transfer summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.flexo-transfer pre {
+  padding: 12px;
+  background: var(--sysml-subtle);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 28dvh;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.flexo-transfer details + .flexo-compare-controls {
+  margin-top: 14px;
+}

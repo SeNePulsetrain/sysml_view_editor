@@ -25,6 +25,7 @@ const snapshot = Type.Object(
     canAppend: Type.Optional(Type.Literal(true)),
     canRetype: Type.Optional(Type.Literal(true)),
     canExtend: Type.Optional(Type.Literal(true)),
+    canResolve: Type.Optional(Type.Literal(true)),
     text: Type.String({ minLength: 1, maxLength: sourceLimits.bytes }),
   },
   closed,
@@ -55,6 +56,7 @@ function loadSnapshot(
     result.project !== project.id ||
     result.branch !== branch.id ||
     !result.text.trim() ||
+    (result.canResolve && !result.canExtend) ||
     (result.canExtend &&
       !(result.canRename && result.canAppend && result.canRetype))
   )

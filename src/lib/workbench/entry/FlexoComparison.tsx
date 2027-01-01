@@ -1,11 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '$lib/ui/primitives/button';
 import { loadFlexo, type FlexoSnapshot } from './flexo-client';
+import { FlexoTransfer, type Resolution } from './FlexoTransfer';
+import type { Preview } from './flexo-transfer-client';
 import { sourceDifference } from './flexo-difference';
 
 type Load =
   | { stage: 'idle' | 'loading' | 'error' }
-  | { stage: 'ready'; current: FlexoSnapshot };
+  | { stage: 'ready'; current: FlexoSnapshot; preview?: Preview };
 
 function SourcePane({
   title,
@@ -52,10 +54,12 @@ function SourcePane({
 function Comparison({
   base,
   current,
+  verified,
   local,
 }: {
   base: FlexoSnapshot;
   current: FlexoSnapshot;
+  verified: boolean;
   local: string;
 }) {
   const [full, setFull] = useState(false);
@@ -67,6 +71,7 @@ function Comparison({
   return (
     <>
       <p role="status">
+        {verified ? 'Compared with the verified editable source. ' : ''}
         {base.commit === current.commit
           ? 'Flexo is still at the base commit. '
           : ''}
@@ -110,7 +115,9 @@ function Comparison({
 export function FlexoComparison({
   base,
   local,
+  resolution,
 }: {
+  resolution?: Resolution;
   base: FlexoSnapshot;
   local: string;
 }) {
@@ -145,7 +152,7 @@ export function FlexoComparison({
       <div className="flexo-compare-controls">
         <Button
           variant="outline"
-          disabled={load.stage === 'loading'}
+          disabled={load.stage === 'loading' || resolution?.adopting}
           onClick={() => void refresh()}
         >
           {load.stage === 'idle' ? 'Compare with Flexo' : 'Refresh comparison'}
@@ -164,7 +171,23 @@ export function FlexoComparison({
         </p>
       )}
       {load.stage === 'ready' && (
-        <Comparison base={base} current={load.current} local={local} />
+        <>
+          <Comparison
+            base={base}
+            current={load.preview?.snapshot ?? load.current}
+            verified={!!load.preview}
+            local={local}
+          />
+          {resolution && base.commit !== load.current.commit && (
+            <FlexoTransfer
+              base={base}
+              current={load.current}
+              resolution={resolution}
+              preview={load.preview}
+              setPreview={(preview) => setLoad({ ...load, preview })}
+            />
+          )}
+        </>
       )}
     </div>
   );

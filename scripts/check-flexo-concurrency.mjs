@@ -69,7 +69,13 @@ async function writer(directory, saved, value) {
   const text = saved.editable.replace(/width = \d+/, 'width = ' + value);
   assert.notEqual(text, saved.editable);
   const { ticket } = await session.review({ project, branch, commit, text });
-  return { journal, text, confirm: () => session.confirm({ ticket }) };
+  return {
+    journal,
+    session,
+    ticket,
+    text,
+    confirm: () => session.confirm({ ticket }),
+  };
 }
 
 async function compete(directory, saved) {
@@ -124,11 +130,81 @@ async function compete(directory, saved) {
       actual.commit,
     );
     console.log('PASS stale review stopped before transmission');
-    return winner.journal.load();
+    return { winner: await winner.journal.load(), loser, late };
   } finally {
     globalThis.fetch = nativeFetch;
   }
 }
+async function resolveCompetition(saved, { winner, loser, late }) {
+  const { project, branch } = saved;
+  const request = {
+    project,
+    branch,
+    base: saved.commit,
+    commit: winner.commit,
+  };
+  let posts = 0;
+  globalThis.fetch = async (url, options) => {
+    if (
+      options?.method === 'POST' &&
+      String(url).startsWith(config.endpoint + '/projects/')
+    ) {
+      assert.equal(options.headers['If-Match'], winner.tag);
+      posts++;
+    }
+    return nativeFetch(url, options);
+  };
+  try {
+    const preview = await loser.session.checkTransfer({
+      ...request,
+      ticket: loser.ticket,
+    });
+    const stale = await late.session.checkTransfer({
+      ...request,
+      ticket: late.ticket,
+    });
+    assert.deepEqual(preview.transfer, { kind: 'conflict', text: loser.text });
+    assert.equal(preview.text, winner.editable);
+    assert.deepEqual(await loser.journal.load(), saved);
+    const accept = { project, branch, ticket: preview.ticket };
+    await loser.session.acceptTransfer(accept);
+    await assert.rejects(loser.session.acceptTransfer(accept), { status: 409 });
+    assert.deepEqual(await loser.journal.load(), winner);
+    await assert.rejects(loser.confirm(), { status: 409 });
+    const fresh = await loser.session.review({
+      project,
+      branch,
+      commit: winner.commit,
+      text: preview.transfer.text,
+    });
+    assert.notEqual(fresh.ticket, loser.ticket);
+    assert.equal(posts, 0, 'Checking and adopting a transfer must not publish');
+    const receipt = await loser.session.confirm({ ticket: fresh.ticket });
+    assert.notEqual(receipt.commit, winner.commit);
+    assert.equal(posts, 1);
+    console.log(
+      'PASS one explicit re-review against the current tag, exactly one POST',
+    );
+    await assert.rejects(
+      late.session.acceptTransfer({ project, branch, ticket: stale.ticket }),
+      { status: 409 },
+    );
+    assert.deepEqual(await late.journal.load(), saved);
+    assert.equal(await late.journal.pendingChange(), undefined);
+    const current = await loser.journal.load();
+    assert.equal(current.editable, loser.text);
+    assert.equal(current.commit, receipt.commit);
+    await createDrawing({ ...config, journal: loser.journal });
+    assert.equal(posts, 1);
+    console.log(
+      'PASS another advance blocks adoption, verified winning checkpoint reopens',
+    );
+    return current;
+  } finally {
+    globalThis.fetch = nativeFetch;
+  }
+}
+
 async function delayedSave(directory, saved) {
   const { journal, text, confirm } = await writer(directory, saved, 14);
   const reopen = () => createDrawing({ ...config, journal });
@@ -188,7 +264,8 @@ async function run() {
     (await mkdtemp(new URL('concurrency-', sandbox))) + sep,
   );
   const saved = await seed(directory);
-  const winner = await compete(directory, saved);
-  await delayedSave(directory, winner);
+  const race = await compete(directory, saved);
+  const current = await resolveCompetition(saved, race);
+  await delayedSave(directory, current);
 }
 if (import.meta.main) await run();
