@@ -95,3 +95,33 @@
     grid-column: 1/-1;
   }
 }
+.flexo-update {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--sysml-border);
+  border-radius: var(--sysml-control-radius);
+}
+.flexo-update p {
+  margin: 8px 0;
+}
+.flexo-update summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.flexo-update details {
+  margin: 12px 0;
+}
+.flexo-update details section {
+  max-height: 32dvh;
+  overflow: auto;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.flexo-update pre {
+  padding: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--sysml-subtle);
+  line-height: 1.55;
+  margin: 6px 0 12px;
+}

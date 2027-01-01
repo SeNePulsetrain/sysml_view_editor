@@ -179,6 +179,11 @@ async function serveApi(req, res, config) {
 }
 
 function sendSnapshot(res, data, drawing) {
+  const update = drawing?.checkpointReview?.(data);
+  if (update) {
+    const { text, previous, ticket } = update;
+    return send(res, 200, { ...data, text, update: { previous, ticket } });
+  }
   const editable = drawing?.editableSource(data);
   if (editable !== undefined)
     return send(res, 200, {

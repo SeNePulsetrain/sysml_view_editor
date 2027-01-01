@@ -100,6 +100,7 @@ export async function previewTransfer(
     read,
     converter,
   );
+  if (!rejected) return { next, intermediate };
   const transfer = transferSequence(
     before.editable ?? before.text,
     rejected.text,

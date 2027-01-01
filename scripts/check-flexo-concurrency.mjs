@@ -279,6 +279,64 @@ async function delayedSave(directory, saved) {
   }
 }
 
+async function reviewOnRestart(directory, saved, current) {
+  const journal = checkpoint(new URL('race/', directory));
+  const { project, branch } = saved;
+  let writes = 0;
+  globalThis.fetch = async (url, options) => {
+    if (
+      options?.method === 'POST' &&
+      String(url).startsWith(config.endpoint + '/projects/')
+    )
+      writes++;
+    return nativeFetch(url, options);
+  };
+  try {
+    const resumed = await createDrawing({ ...config, journal });
+    const latest = await checkout(config, project, branch);
+    assert.equal(latest.commit, current.commit);
+    assert.equal(resumed.editableSource(latest), undefined);
+    const preview = resumed.checkpointReview(latest);
+    assert.equal(preview.previous.length, 2);
+    assert.deepEqual(preview.previous[0], {
+      commit: saved.commit,
+      text: saved.editable,
+    });
+    assert.equal(preview.text, current.editable);
+    await assert.rejects(
+      resumed.review({
+        project,
+        branch,
+        commit: latest.commit,
+        text: current.editable,
+      }),
+      { status: 409 },
+    );
+    assert.deepEqual(await journal.load(), saved);
+    const ticket = preview.ticket;
+    const receipt = await resumed.acceptTransfer({ project, branch, ticket });
+    assert.deepEqual(receipt, {
+      project,
+      branch,
+      ticket,
+      commit: latest.commit,
+    });
+    assert.deepEqual(await journal.load(), current);
+    assert.equal(resumed.editableSource(latest), current.editable);
+    await assert.rejects(resumed.acceptTransfer({ project, branch, ticket }), {
+      status: 409,
+    });
+    const reopened = await createDrawing({ ...config, journal });
+    assert.equal(reopened.editableSource(latest), current.editable);
+    assert.equal(writes, 0);
+    console.log(
+      'PASS restart with a stale checkpoint, explicit review and local update only',
+    );
+  } finally {
+    globalThis.fetch = nativeFetch;
+  }
+}
+
 async function run() {
   assert.ok(config.token, 'Set FLEXO_TOKEN for the isolated local lab');
   const sandbox = new URL('../sandbox/', import.meta.url);
@@ -289,6 +347,7 @@ async function run() {
   const saved = await seed(directory);
   const race = await compete(directory, saved);
   const current = await resolveCompetition(saved, race);
+  await reviewOnRestart(directory, saved, current);
   await delayedSave(directory, current);
 }
 if (import.meta.main) await run();

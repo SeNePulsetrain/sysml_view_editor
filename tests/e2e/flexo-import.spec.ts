@@ -592,3 +592,153 @@ for (const missing of ['import flag', 'extension capability']) {
     expect(calls).toEqual(previewCalls);
   });
 }
+async function updatedBranch(page: Page, fail = false) {
+  const calls = await launch(page);
+  const previous = [
+    {
+      commit: '77777777-7777-4777-8777-777777777777',
+      text: text.replace('oak', 'elm'),
+    },
+    {
+      commit: '88888888-8888-4888-8888-888888888888',
+      text: text.replace('oak', 'ash'),
+    },
+  ];
+  const writes: unknown[] = [];
+  let accepted = false;
+  await page.route('**' + snapshot, (route) =>
+    route.fulfill({
+      json: accepted
+        ? { ...savedBranch, canExtend: true, canResolve: true }
+        : {
+            project,
+            branch,
+            commit,
+            text,
+            count: 12,
+            pages: 1,
+            update: { previous, ticket },
+          },
+    }),
+  );
+  await page.route('**/flexo-api/transfer/accept', (route) => {
+    expect(route.request().method()).toBe('POST');
+    writes.push(route.request().postDataJSON());
+    if (fail)
+      return route.fulfill({ status: 409, json: { error: 'private text' } });
+    accepted = true;
+    return route.fulfill({ json: { project, branch, ticket, commit } });
+  });
+  const picker = await previewBranch(page);
+  const update = button(picker, 'Update local checkpoint');
+  await expect(update).toBeVisible();
+  await expect(picker).toContainText('2 new commits');
+  await expect(button(picker, 'Download .sysml')).toHaveCount(0);
+  expect(writes).toEqual([]);
+  return { picker, update, calls, writes };
+}
+
+test('Flexo checkpoint review previews the source and needs explicit local approval before editing', async ({
+  page,
+}) => {
+  const { picker, update, calls, writes } = await updatedBranch(page);
+  await picker.getByText('Review source versions', { exact: true }).click();
+  await expect(
+    picker.getByRole('region', { name: 'Source versions' }),
+  ).toContainText('part elm');
+  await expect(
+    picker.getByRole('region', { name: 'Source versions' }),
+  ).toContainText('part ash');
+  await expect(
+    picker.getByRole('region', { name: 'Source versions' }),
+  ).toContainText('part oak');
+  await update.click();
+  await expect(update).toHaveCount(0);
+  await expect(picker).toContainText('Edit drawing');
+  await button(picker, 'Open local copy').click();
+  await expect(button(page, 'Save to Flexo')).toBeEnabled();
+  await button(page, 'Show source and model').click();
+  await expect(
+    page.getByRole('textbox', { name: 'SysML source', exact: true }),
+  ).toHaveSource(text);
+  expect(writes).toEqual([{ project, branch, ticket }]);
+  expect(calls).toEqual(previewCalls.slice(0, 2));
+});
+test('Flexo checkpoint review can be dismissed without changing the saved version', async ({
+  page,
+}) => {
+  const { picker, writes } = await updatedBranch(page);
+  await page.keyboard.press('Escape');
+  await expect(picker).not.toBeVisible();
+  expect(writes).toEqual([]);
+  await expect(button(page, 'Open from Flexo')).toBeFocused();
+});
+test('Flexo checkpoint review fails closed on a stale update and does not retry', async ({
+  page,
+}) => {
+  const { picker, update, writes } = await updatedBranch(page, true);
+  await update.click();
+  await expect(picker.getByRole('alert')).toContainText('Could not confirm');
+  await expect(picker).not.toContainText('private text');
+  await expect(button(picker, 'Open local copy')).toBeDisabled();
+  await expect(update).toHaveCount(0);
+  await button(picker, 'Retry').click();
+  await expect(update).toBeVisible();
+  expect(writes).toEqual([{ project, branch, ticket }]);
+});
+
+test('Flexo checkpoint review permits a local copy with no server save controls', async ({
+  page,
+}) => {
+  const { picker, writes } = await updatedBranch(page);
+  await button(picker, 'Open local copy').click();
+  await button(page, 'Show source and model').click();
+  await expect(
+    page.getByRole('textbox', { name: 'SysML source', exact: true }),
+  ).toHaveSource(text);
+  await expect(button(page, 'Save to Flexo')).toHaveCount(0);
+  await expect(button(page, 'Edit drawing')).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('Flexo checkpoint review holds the selection while updating and rejects a different head', async ({
+  page,
+}) => {
+  const { picker, update } = await updatedBranch(page);
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let writes = 0;
+  await page.route('**/flexo-api/transfer/accept', async (route) => {
+    writes++;
+    await wait;
+    await route.fulfill({ json: { project, branch, commit, ticket } });
+  });
+  await page.route('**' + snapshot, (route) =>
+    route.fulfill({
+      json: {
+        ...savedBranch,
+        canExtend: true,
+        canResolve: true,
+        commit: otherBranch,
+      },
+    }),
+  );
+  try {
+    await update.click();
+    await expect.poll(() => writes).toBe(1);
+    await expect(
+      picker.getByRole('combobox', { name: 'Branch', exact: true }),
+    ).toBeDisabled();
+    await expect(button(picker, 'Open local copy')).toBeDisabled();
+    await expect(button(picker, 'Cancel')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(picker.getByRole('alert')).toContainText('Could not confirm');
+  await expect(button(picker, 'Open local copy')).toBeDisabled();
+  expect(writes).toBe(1);
+});

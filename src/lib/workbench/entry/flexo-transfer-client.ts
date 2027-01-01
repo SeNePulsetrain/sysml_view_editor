@@ -1,7 +1,11 @@
 import Type from 'typebox';
 import { validator } from '$lib/contracts/validation';
 import { sourceLimits } from '$lib/workspace/project';
-import type { FlexoSnapshot } from './flexo-client';
+import {
+  verifySourceSteps,
+  flexoRevision,
+  type FlexoSnapshot,
+} from './flexo-client';
 import type { FlexoReview } from './flexo-save-client';
 import {
   transferSequence,
@@ -29,7 +33,7 @@ const readCheck = validator(
       text: source,
       local: source,
       intermediate: Type.Optional(
-        Type.Array(Type.Object({ commit: id, text: source }, closed), {
+        Type.Array(flexoRevision, {
           minItems: 1,
           maxItems: maxTransferSteps - 1,
         }),
@@ -105,14 +109,7 @@ function verifyProposal(
   )
     throw new Error();
   const steps = [...(data.intermediate ?? []), data];
-  const seen = new Set([base.commit]);
-  let previous = base.text;
-  for (const step of steps) {
-    if (seen.has(step.commit) || !structureChange(previous, step.text))
-      throw new Error();
-    seen.add(step.commit);
-    previous = step.text;
-  }
+  verifySourceSteps(base, steps);
   const transfer = transferSequence(
     base.text,
     data.local,
@@ -164,7 +161,7 @@ export async function checkTransfer(
 }
 
 export async function acceptTransfer(
-  { snapshot, ticket }: Preview,
+  { snapshot, ticket }: Pick<Preview, 'snapshot' | 'ticket'>,
   signal: AbortSignal,
 ) {
   try {

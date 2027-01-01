@@ -6,6 +6,7 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Review verified changes to an imported lab model after restarting the launcher. Enable saves by explicitly updating the local checkpoint.
 - Wait for the desktop diagram fit before resizing the narrow workspace picker screenshot.
 - Serialize local Flexo checkpoint updates across sessions and prevent a pending save from being replaced by a transfer.
 - In checkpointed structure sessions, review a rejected edit against up to four verified successors, choose a local draft and request fresh approval before saving again.

@@ -14,6 +14,7 @@ import {
   type FlexoSnapshot,
 } from './flexo-client';
 import { FlexoImport } from './FlexoImport';
+import { acceptTransfer } from './flexo-transfer-client';
 import './FlexoPicker.css';
 
 export type { FlexoSnapshot } from './flexo-client';
@@ -24,6 +25,7 @@ type Props = {
 
 export function FlexoPicker({ busy, onOpen }: Props) {
   const [open, setOpen] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const close = () => setOpen(false);
   const labEnabled =
@@ -58,12 +60,15 @@ export function FlexoPicker({ busy, onOpen }: Props) {
         open={open}
         title="Open from Flexo"
         fallbackFocus={trigger}
-        onClose={close}
+        onClose={() => {
+          if (!updating) close();
+        }}
       >
         {open && (
           <FlexoForm
             labEnabled={labEnabled}
-            busy={busy}
+            busy={busy || updating}
+            onUpdating={setUpdating}
             onCancel={close}
             onOpen={(snapshot) => {
               close();
@@ -78,9 +83,54 @@ export function FlexoPicker({ busy, onOpen }: Props) {
 
 type State = FlexoData & { selection: FlexoSelection; error?: string };
 
-function useFlexo() {
+function useFlexo(onUpdating: (value: boolean) => void) {
   const [state, setState] = useState<State>({ selection: {} });
   const { selection } = state;
+  const updateRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => updateRequest.current?.abort(), []);
+  async function update() {
+    const { snapshot } = state;
+    if (!snapshot?.update || updateRequest.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    updateRequest.current = controller;
+    onUpdating(true);
+    try {
+      await acceptTransfer(
+        { snapshot, ticket: snapshot.update.ticket },
+        signal,
+      );
+      const fresh = await loadFlexo(
+        selection,
+        AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
+      );
+      if (
+        !fresh.snapshot?.canResolve ||
+        fresh.snapshot.commit !== snapshot.commit ||
+        fresh.snapshot.text !== snapshot.text
+      )
+        throw new Error();
+      if (!signal.aborted)
+        setState((current) =>
+          current.snapshot === snapshot ? { ...current, ...fresh } : current,
+        );
+    } catch {
+      if (!signal.aborted)
+        setState((current) =>
+          current.snapshot === snapshot
+            ? {
+                ...current,
+                snapshot: undefined,
+                error:
+                  'Could not confirm the local checkpoint. Read the branch again or restart the launcher.',
+              }
+            : current,
+        );
+    } finally {
+      updateRequest.current = null;
+      if (!signal.aborted) onUpdating(false);
+    }
+  }
   useEffect(() => {
     const request = new AbortController();
     function finish(update: FlexoData & { error?: string }) {
@@ -107,7 +157,7 @@ function useFlexo() {
       branches: next.branch ? state.branches : undefined,
     });
   }
-  return { state, select };
+  return { state, select, update };
 }
 
 function ChoiceField({
@@ -250,13 +300,67 @@ function SnapshotDownload({
   );
 }
 
+function CheckpointReview({
+  snapshot,
+  update,
+  busy,
+}: {
+  snapshot: FlexoSnapshot;
+  update: () => void;
+  busy: boolean;
+}) {
+  const versions = snapshot.update?.previous;
+  if (!versions) return null;
+  return (
+    <section className="flexo-update" aria-label="Local checkpoint">
+      <strong>
+        {versions.length} new {versions.length === 1 ? 'commit' : 'commits'}{' '}
+        since your local checkpoint
+      </strong>
+      <p>
+        Update the local checkpoint to enable saving to Flexo. You can also open
+        a local copy and keep your edits here. Updating the checkpoint leaves
+        the server and your workspace unchanged.
+      </p>
+      <details>
+        <summary>Review source versions</summary>
+        <section aria-label="Source versions">
+          {[...versions, snapshot].map(({ commit, text }, index) => (
+            <div key={commit}>
+              <strong>
+                {index === 0
+                  ? 'Local checkpoint'
+                  : index === versions.length
+                    ? 'Latest on Flexo'
+                    : 'Intermediate commit'}{' '}
+                <code>{commit.slice(0, 8)}</code>
+              </strong>
+              <pre tabIndex={0}>
+                <code>{text}</code>
+              </pre>
+            </div>
+          ))}
+        </section>
+      </details>
+      <Button disabled={busy} onClick={update}>
+        {busy ? 'Updating checkpoint…' : 'Update local checkpoint'}
+      </Button>
+    </section>
+  );
+}
+
 function FlexoForm({
   labEnabled,
   busy,
   onOpen,
   onCancel,
-}: Props & { labEnabled: boolean; onCancel: () => void }) {
-  const { state, select } = useFlexo();
+  onUpdating,
+}: Props & {
+  labEnabled: boolean;
+  onCancel: () => void;
+  onUpdating: (updating: boolean) => void;
+}) {
+  const { state, select, update } = useFlexo(onUpdating);
   const {
     selection: { project, branch },
     projects,
@@ -295,11 +399,18 @@ function FlexoForm({
         onChange={(next) => select({ project, branch: next })}
       />
       <Preview state={state} retry={() => select({ project, branch })} />
+      {labEnabled && snapshot?.update && (
+        <CheckpointReview
+          snapshot={snapshot}
+          busy={busy}
+          update={() => void update()}
+        />
+      )}
       {labEnabled && snapshot?.canExtend && (
         <SnapshotDownload snapshot={snapshot} busy={busy} />
       )}
       <div className="dialog-actions">
-        <Button variant="outline" onClick={onCancel}>
+        <Button variant="outline" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
         <Button

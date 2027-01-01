@@ -1,5 +1,6 @@
 import Type, { type Static } from 'typebox';
 import { validator } from '$lib/contracts/validation';
+import { structureChange, maxTransferSteps } from './drawing-source';
 import { sourceLimits } from '$lib/workspace/project';
 
 const id = Type.String({
@@ -14,6 +15,24 @@ const choice = Type.Object(
   closed,
 );
 const positive = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+export const flexoRevision = Type.Object(
+  { commit: id, text: Type.String({ minLength: 1, maxLength: 3500 }) },
+  closed,
+);
+type Revision = Static<typeof flexoRevision>;
+
+export function verifySourceSteps(base: Revision, steps: readonly Revision[]) {
+  const seen = new Set([base.commit.toLowerCase()]);
+  let previous = base.text;
+  for (const step of steps) {
+    const commit = step.commit.toLowerCase();
+    if (seen.has(commit) || !structureChange(previous, step.text))
+      throw new Error();
+    seen.add(commit);
+    previous = step.text;
+  }
+}
+
 const snapshot = Type.Object(
   {
     project: id,
@@ -26,6 +45,18 @@ const snapshot = Type.Object(
     canRetype: Type.Optional(Type.Literal(true)),
     canExtend: Type.Optional(Type.Literal(true)),
     canResolve: Type.Optional(Type.Literal(true)),
+    update: Type.Optional(
+      Type.Object(
+        {
+          ticket: id,
+          previous: Type.Array(flexoRevision, {
+            minItems: 1,
+            maxItems: maxTransferSteps,
+          }),
+        },
+        closed,
+      ),
+    ),
     text: Type.String({ minLength: 1, maxLength: sourceLimits.bytes }),
   },
   closed,
@@ -34,7 +65,7 @@ const readChoices = validator(Type.Array(choice), 'Invalid Flexo choices');
 const readSnapshot = validator(snapshot, 'Invalid Flexo snapshot');
 
 export type FlexoChoice = Static<typeof choice>;
-export type FlexoSnapshot = Static<typeof snapshot> & {
+export type FlexoSnapshot = ReturnType<typeof readSnapshot> & {
   projectName: string;
   branchName: string;
 };
@@ -52,6 +83,19 @@ function loadSnapshot(
   branch: FlexoChoice,
 ): FlexoData {
   const result = readSnapshot(body);
+  if (result.update) {
+    if (
+      result.canRename ||
+      result.canAppend ||
+      result.canRetype ||
+      result.canExtend ||
+      result.canResolve ||
+      result.text.length > 3500
+    )
+      throw new Error();
+    const [base, ...other] = result.update.previous;
+    verifySourceSteps(base!, [...other, result]);
+  }
   if (
     result.project !== project.id ||
     result.branch !== branch.id ||

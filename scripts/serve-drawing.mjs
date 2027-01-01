@@ -36,6 +36,7 @@ import {
   receiptSuffix,
   verifyReceipt,
 } from './flexo-save-recovery.mjs';
+import { withCheckpointReview } from './flexo-checkpoint-review.mjs';
 import { readTransferHistory } from './flexo-transfer-history.mjs';
 import { previewTransfer } from './flexo-transfer.mjs';
 import { transferSession } from './flexo-transfer-session.mjs';
@@ -397,6 +398,66 @@ async function resolvePending(config, request, target, saved, base) {
   return saved;
 }
 
+async function inspectUpdates(
+  config,
+  request,
+  target,
+  previous,
+  base,
+  version,
+  rejected,
+) {
+  const history = await readTransferHistory(
+    previous,
+    version.head,
+    async (id) => (await request(target.root + '/commits/' + id)).json(),
+  );
+  const current = await readDrawing(config, target);
+  const proposal = await previewTransfer(
+    previous,
+    rejected,
+    base,
+    version,
+    current,
+    history,
+    config.converter,
+    async (id) => ({
+      ...(await readCommit(config, target.project, id)),
+      branch: target.branch,
+    }),
+  );
+  await verifyStableBranch(target, version);
+  return { ...proposal, version };
+}
+
+async function resumeUpdatedImport(config, request, target, saved, base) {
+  assert.ok(config.structure && base.tag !== saved.tag);
+  assert.equal(await config.journal.pendingChange(), undefined);
+  const previous = {
+    ...(await readCommit(config, target.project, saved.commit)),
+    branch: target.branch,
+    editable: saved.editable,
+    originalNames: saved.originalNames,
+  };
+  await verifyImportSeed(config, saved, previous);
+  const { next, intermediate } = await inspectUpdates(
+    config,
+    request,
+    target,
+    previous,
+    { head: saved.commit, tag: saved.tag },
+    base,
+  );
+  return {
+    target,
+    base,
+    before: next,
+    seed: saved.seed,
+    saved,
+    previous: [{ commit: saved.commit, text: saved.editable }, ...intermediate],
+  };
+}
+
 async function resumeDrawing(config, request, saved) {
   const project = await (
     await request('/projects/' + uuid(saved.project))
@@ -411,6 +472,8 @@ async function resumeDrawing(config, request, saved) {
       'An imported checkpoint requires import recovery',
     );
     saved = await resolvePending(config, request, target, saved, base);
+    if (base.head !== saved.commit)
+      return resumeUpdatedImport(config, request, target, saved, base);
   }
   assert.ok(
     base.tag === saved.tag && base.head === saved.commit,
@@ -499,27 +562,15 @@ async function openDrawing(config, initialText, plan) {
         assert.equal(version.head, uuid(commit));
         if (saved.version === 2)
           assert.equal(await journal.pendingChange(), undefined);
-        const current = await readDrawing(config, target);
-        const history = await readTransferHistory(
+        return inspectUpdates(
+          config,
+          request,
+          target,
           previous,
-          version.head,
-          async (id) => (await request(target.root + '/commits/' + id)).json(),
-        );
-        const proposal = await previewTransfer(
-          previous,
-          rejected,
           base,
           version,
-          current,
-          history,
-          config.converter,
-          async (id) => ({
-            ...(await readCommit(config, target.project, id)),
-            branch: target.branch,
-          }),
+          rejected,
         );
-        await verifyStableBranch(target, version);
-        return { ...proposal, version };
       },
       async adopt({ next, version }) {
         if (saved.version === 2)
@@ -565,7 +616,11 @@ async function openDrawing(config, initialText, plan) {
     resolution,
   );
   return {
-    ...session,
+    ...(initial.previous
+      ? withCheckpointReview(session, initial.previous, () =>
+          resolution.adopt({ next: before, version: base }),
+        )
+      : session),
     name: target.name,
     canAppend: Boolean(config.converter),
     canExtend: Boolean(config.structure),
