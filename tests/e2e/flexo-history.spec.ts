@@ -129,7 +129,7 @@ async function connect(page: Page, imports = false) {
         json: {
           project,
           branch,
-          text,
+          text: state.head === state.history.commit ? state.history.text : text,
           commit: state.head,
           count: 18,
           pages: 1,
@@ -669,5 +669,162 @@ test('full source files recover a historical addition without replacing a draft 
   await button(page, 'Cancel').click();
   await button(page, 'Resume project').click();
   await expect(source).toHaveSource(draft);
+  expect(posts).toEqual([]);
+});
+
+function updates(count = 2) {
+  const values = [11, 12, 13, 14, 15, 16];
+  const ids = [
+    head,
+    saved,
+    ticket,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  ];
+  const sourceAt = (index: number) =>
+    text.replace('width = 11', 'width = ' + values[index]);
+  const changes = values
+    .slice(1, count + 1)
+    .map((value, index) => ({
+      ...item,
+      commit: ids[index + 1]!,
+      parent: ids[index]!,
+      before: sourceAt(index),
+      after: sourceAt(index + 1),
+      oldType: String(values[index]),
+      newType: String(value),
+      revertText: null,
+    }))
+    .reverse();
+  return {
+    ...history,
+    commit: ids[count]!,
+    text: sourceAt(count),
+    more: count > 4,
+    changes: changes.slice(0, 4),
+  };
+}
+
+test('Check for updates shows intervening commits and leaves a downloaded local draft intact', async ({
+  page,
+}) => {
+  const { posts, state, source, plot } = await connect(page);
+  const banner = page.getByRole('banner');
+  await expect(banner).toContainText('not downloaded');
+  await expect(banner).not.toContainText('modified');
+  const draft = text.replace('width = 11', 'width = 19');
+  await fillSource(source, draft);
+  await expect(banner).toContainText('local draft');
+  const exported = (await downloadProject(page)).bundle;
+  await expect(banner).toContainText('local draft');
+  const review = await open(page);
+  await expect(button(page, 'Prepare reversal')).toBeDisabled();
+  state.history = updates();
+  state.head = state.history.commit;
+  await button(page, 'Check for updates').click();
+  await expect(review).toContainText('2 newer changes');
+  await expect(review).toContainText(state.head.slice(0, 8));
+  await expect(button(page, 'Prepare reversal')).toHaveCount(0);
+  await expect(review.getByRole('region', { name: 'After' })).toContainText(
+    'width = 13',
+  );
+  await review.getByRole('button', { name: /Plot.width · 11 → 12/ }).click();
+  await expect(review.getByRole('region', { name: 'Before' })).toContainText(
+    'width = 11',
+  );
+  await button(page, 'Compare diagrams').click();
+  await expect(
+    review
+      .getByRole('figure', { name: 'After diagram' })
+      .getByRole('group', { name: 'attribute width', exact: true }),
+  ).toContainText('DataValue = 12');
+  await page.keyboard.press('Escape');
+  await expect(source).toHaveSource(draft);
+  await expect(plot).toContainText('DataValue = 11');
+  expect((await downloadProject(page)).bundle).toEqual(exported);
+  await button(page, 'Apply source').click();
+  await expect(banner).toContainText('source changed');
+  expect(posts).toEqual([]);
+});
+
+test('Check for updates follows a continuous second page only as far as the open base', async ({
+  page,
+}) => {
+  const { posts, state, source } = await connect(page);
+  state.history = updates(5);
+  state.head = state.history.commit;
+  state.older = { ...state.history, more: false, changes: updates(1).changes };
+  const review = await open(page);
+  await expect(review.getByRole('alert')).toBeVisible();
+  await button(page, 'Check for updates').click();
+  await expect(review).toContainText('5 newer changes');
+  await expect(review.getByRole('region', { name: 'After' })).toContainText(
+    'width = 16',
+  );
+  await button(page, 'Older changes').click();
+  await expect(review.getByRole('region', { name: 'After' })).toContainText(
+    'width = 12',
+  );
+  await expect(button(page, 'Older changes')).toBeDisabled();
+  await button(page, 'Newer changes').click();
+  await expect(review.getByRole('region', { name: 'Before' })).toContainText(
+    'width = 15',
+  );
+  state.older.changes[0]!.parent = first;
+  await button(page, 'Check for updates').click();
+  await expect(review.getByRole('alert')).toBeVisible();
+  await expect(review).not.toContainText('width = 16');
+  await expect(button(page, 'Prepare reversal')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(source).toHaveSource(text);
+  expect(posts).toEqual([]);
+});
+
+test('Check for updates requires exact base source even with the right commit', async ({
+  page,
+}) => {
+  const { state, posts, source } = await connect(page);
+  const review = await open(page);
+  await expect(button(page, 'Prepare reversal')).toBeEnabled();
+  await button(page, 'Check for updates').click();
+  await expect(review).toContainText('No newer changes');
+  await expect(button(page, 'Prepare reversal')).toBeEnabled();
+  state.history = updates(1);
+  state.history.changes[0]!.before = text.replace('width = 11', 'width = 9');
+  state.history.changes[0]!.oldType = '9';
+  state.head = state.history.commit;
+  await button(page, 'Check for updates').click();
+  await expect(review.getByRole('alert')).toBeVisible();
+  await expect(review).not.toContainText('width = 9');
+  await expect(button(page, 'Prepare reversal')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(source).toHaveSource(text);
+  expect(posts).toEqual([]);
+});
+
+test('Check for updates distinguishes a later restoration from an untouched branch', async ({
+  page,
+}) => {
+  const { state, posts, source } = await connect(page);
+  const review = await open(page);
+  await expect(button(page, 'Prepare reversal')).toBeEnabled();
+  const next = updates();
+  next.changes[0]!.after = text;
+  next.changes[0]!.newType = '11';
+  next.text = text;
+  state.history = next;
+  state.head = next.commit;
+  await button(page, 'Check for updates').click();
+  await expect(review).toContainText('2 newer changes');
+  await expect(review.getByRole('region', { name: 'Before' })).toContainText(
+    'width = 12',
+  );
+  await expect(review.getByRole('region', { name: 'After' })).toContainText(
+    'width = 11',
+  );
+  await expect(button(page, 'Prepare reversal')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(source).toHaveSource(text);
   expect(posts).toEqual([]);
 });

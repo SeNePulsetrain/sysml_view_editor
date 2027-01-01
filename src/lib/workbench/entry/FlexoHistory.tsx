@@ -1,4 +1,4 @@
-import { readHistory } from './flexo-history-client';
+import { inspectUpdates, readHistory } from './flexo-history-client';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { History } from 'lucide-react';
 import { Button } from '$lib/ui/primitives/button';
@@ -178,6 +178,7 @@ function explanation(item: HistoryChange) {
 }
 
 function Changes({
+  updates,
   history,
   newer,
   navigate,
@@ -185,12 +186,13 @@ function Changes({
   preparing,
   prepare,
 }: {
+  updates?: boolean;
   history: FlexoHistory;
   newer: readonly FlexoHistory[];
   navigate: (newer: readonly FlexoHistory[]) => void;
   unavailable?: string;
   preparing: boolean;
-  prepare: (text: string) => void;
+  prepare?: (text: string) => void;
 }) {
   const [index, select] = useState(0);
   const item = history.changes[index];
@@ -213,7 +215,9 @@ function Changes({
               ? newer.length + 1 === maxHistoryPages
                 ? 'History limit reached'
                 : 'Newest first'
-              : 'Reached import'}
+              : updates
+                ? 'Reached local base'
+                : 'Reached import'}
           </span>
           <Button
             variant="outline"
@@ -226,7 +230,11 @@ function Changes({
           </Button>
         </nav>
       ) : (
-        <p>Changes since import, newest first.</p>
+        <p>
+          {updates
+            ? 'Changes since your local base, newest first.'
+            : 'Changes since import, newest first.'}
+        </p>
       )}
       <ol aria-label="Recent changes">
         {history.changes.map((change, i) => (
@@ -244,28 +252,54 @@ function Changes({
         ))}
       </ol>
       <Difference key={item.commit} item={item} busy={preparing} />
-      <div className="flexo-history-revert">
-        <p role="status">
-          {preparing
-            ? 'Checking the current branch…'
-            : (unavailable ?? explanation(item))}
-        </p>
-        <Button
-          disabled={preparing || !!unavailable || !revertText}
-          onClick={() => {
-            if (revertText) prepare(revertText);
-          }}
-        >
-          Prepare reversal
-        </Button>
-      </div>
+      {!updates && (
+        <div className="flexo-history-revert">
+          <p role="status">
+            {preparing
+              ? 'Checking the current branch…'
+              : (unavailable ?? explanation(item))}
+          </p>
+          <Button
+            disabled={preparing || !!unavailable || !revertText}
+            onClick={() => {
+              if (revertText) prepare?.(revertText);
+            }}
+          >
+            Prepare reversal
+          </Button>
+        </div>
+      )}
     </>
   );
 }
+function Updates({ pages }: { pages: readonly FlexoHistory[] }) {
+  const [index, show] = useState(0);
+  const count = pages.reduce((total, page) => total + page.changes.length, 0);
+  return (
+    <>
+      <p role="status">
+        {count} newer {count === 1 ? 'change' : 'changes'} at{' '}
+        {pages[0]!.commit.slice(0, 8)}. Read only. Your workspace and its base
+        are unchanged.
+      </p>
+      <Changes
+        key={index}
+        updates
+        history={pages[index]!}
+        newer={pages.slice(0, index)}
+        navigate={(next) => show(next.length)}
+        preparing={false}
+      />
+    </>
+  );
+}
+
 type State =
+  | { stage: 'updates'; pages: readonly FlexoHistory[] }
   | { stage: 'closed' | 'loading' | 'error' }
   | {
       stage: 'ready' | 'checking';
+      checked?: boolean;
       history: FlexoHistory;
       newer: readonly FlexoHistory[];
     };
@@ -281,21 +315,32 @@ export function FlexoHistoryButton({ drawing, busy, onRevert }: Props) {
     setState({ stage: 'closed' });
   }
 
-  async function run(text?: string, newer: readonly FlexoHistory[] = []) {
+  async function run(
+    action:
+      'updates' | { draft: string } | { newer: readonly FlexoHistory[] } = {
+      newer: [],
+    },
+  ) {
     if (busy || pending.current) return;
     const ctrl = new AbortController();
     pending.current = ctrl;
     const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(125_000)]);
     try {
-      if (text) {
+      if (action === 'updates') {
+        setState({ stage: 'loading' });
+        const result = await inspectUpdates(snapshot, signal);
+        signal.throwIfAborted();
+        setState(result);
+      } else if ('draft' in action) {
         if (state.stage !== 'ready' || drawing.unavailable) return;
         setState({ ...state, stage: 'checking' });
-        const draft = await currentDraft(snapshot, text, signal);
+        const draft = await currentDraft(snapshot, action.draft, signal);
         signal.throwIfAborted();
         onRevert(draft);
         close();
       } else {
         setState({ stage: 'loading' });
+        const { newer } = action;
         const history = await readHistory(snapshot, signal, newer);
         signal.throwIfAborted();
         setState({ stage: 'ready', history, newer });
@@ -326,7 +371,7 @@ export function FlexoHistoryButton({ drawing, busy, onRevert }: Props) {
       <DialogContent className="app-dialog">
         <DialogTitle>Version history</DialogTitle>
         <DialogDescription>
-          {snapshot.projectName} · {snapshot.branchName} · Current commit{' '}
+          {snapshot.projectName} · {snapshot.branchName} · Local base{' '}
           {snapshot.commit.slice(0, 8)}
         </DialogDescription>
         <div className="flexo-history">
@@ -335,21 +380,35 @@ export function FlexoHistoryButton({ drawing, busy, onRevert }: Props) {
           )}
           {state.stage === 'error' && (
             <p role="alert">
-              Could not verify history for this version. Keep your local copy
-              and reopen the branch.
+              Could not verify history for this version. Check for updates if
+              another editor saved changes. If verification still fails,
+              download your local project before reopening the branch.
             </p>
+          )}
+          {state.stage === 'updates' && <Updates pages={state.pages} />}
+          {state.stage === 'ready' && state.checked && (
+            <p role="status">No newer changes at the last check.</p>
           )}
           {'history' in state && (
             <Changes
               history={state.history}
               newer={state.newer}
-              navigate={(newer) => void run(undefined, newer)}
+              navigate={(newer) => void run({ newer })}
               unavailable={drawing.unavailable}
               preparing={busy || state.stage === 'checking'}
-              prepare={(text) => void run(text)}
+              prepare={(text) => void run({ draft: text })}
             />
           )}
           <div className="dialog-actions">
+            {state.stage !== 'loading' && state.stage !== 'checking' && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => void run('updates')}
+              >
+                Check for updates
+              </Button>
+            )}
             <Button variant="outline" onClick={close}>
               Cancel
             </Button>

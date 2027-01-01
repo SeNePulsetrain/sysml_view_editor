@@ -23,6 +23,32 @@ export type ProjectOrigin =
       blocked?: boolean;
     };
 
+function copyStatus(
+  state: Pick<WorkspaceState, 'project' | 'dirty'>,
+  origin: ProjectOrigin,
+) {
+  const { project, dirty } = state;
+  if (!project || typeof origin === 'string' || !origin.snapshot?.canHistory)
+    return dirty ? ' · modified' : '';
+  const { documents, drafts } = project;
+  if (
+    drafts.length !== documents.length ||
+    drafts.some(
+      (draft, index) =>
+        draft.name !== documents[index]?.name ||
+        draft.text !== documents[index]?.text,
+    )
+  )
+    return ' · local draft';
+  if (
+    documents.length !== 1 ||
+    documents[0]?.name !== 'generated.sysml' ||
+    documents[0]?.text !== origin.snapshot.text
+  )
+    return ' · source changed';
+  return dirty ? ' · not downloaded' : '';
+}
+
 export function ProjectHeader({
   state,
   origin,
@@ -75,7 +101,7 @@ export function ProjectHeader({
       <div className="project-identity">
         <span className="project-name">
           {state.project?.name ?? 'Workspace'}
-          {state.dirty ? ' · modified' : ''}
+          {copyStatus(state, origin)}
         </span>
         <small
           className="project-origin"

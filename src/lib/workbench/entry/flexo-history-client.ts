@@ -1,5 +1,9 @@
-import type { FlexoSnapshot } from './flexo-client';
-import { validateHistory, type FlexoHistory } from './flexo-history';
+import { loadFlexo, type FlexoSnapshot } from './flexo-client';
+import {
+  maxHistoryPages,
+  validateHistory,
+  type FlexoHistory,
+} from './flexo-history';
 
 export async function readHistory(
   snapshot: FlexoSnapshot,
@@ -22,4 +26,42 @@ export async function readHistory(
   );
   if (!response.ok) throw new Error();
   return validateHistory(await response.json(), snapshot, newer);
+}
+
+export async function inspectUpdates(base: FlexoSnapshot, signal: AbortSignal) {
+  const branch = await loadFlexo(
+    {
+      project: { id: base.project, name: base.projectName },
+      branch: { id: base.branch, name: base.branchName },
+    },
+    signal,
+  );
+  const latest = branch.snapshot;
+  if (!base.canHistory || !latest?.canHistory) throw new Error();
+  const newer: FlexoHistory[] = [];
+  // A branch can advance even when its text returns to the same value.
+  // Show only a verified chain back to this exact local comparison base.
+  while (newer.length < maxHistoryPages) {
+    signal.throwIfAborted();
+    const page = await readHistory(latest, signal, newer);
+    if (latest.commit === base.commit) {
+      if (latest.text !== base.text) throw new Error();
+      return { stage: 'ready' as const, history: page, newer, checked: true };
+    }
+    const last = page.changes.findIndex(
+      (change) => change.parent === base.commit,
+    );
+    if (last !== -1) {
+      if (page.changes[last]!.before !== base.text) throw new Error();
+      const tail = {
+        ...page,
+        more: false,
+        changes: page.changes.slice(0, last + 1),
+      };
+      return { stage: 'updates' as const, pages: [...newer, tail] };
+    }
+    if (!page.more) break;
+    newer.push(page);
+  }
+  throw new Error();
 }

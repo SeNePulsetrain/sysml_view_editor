@@ -331,6 +331,10 @@ Use the [synthetic file import](#import-a-synthetic-sysml-file) in a trusted, is
 
 Open the alias and branch with **Open local copy**. Choose **Version history** for the saved model. Select a commit to compare the changed fields or the full source. **Older changes** loads four more steps at a time, up to 16 pages. The gateway verifies the chain against the current branch and import. Reopen the branch if a check fails. Never infer that a failed read means there are no changes.
 
+For these imports, the header distinguishes a local draft, an applied source change and a copy that has yet to be downloaded. Those labels compare against the **local base**. They cannot tell whether another client has saved since you opened it.
+
+Choose **Check for updates** in Version history, including after a failed history check. This reads the latest branch on request. When it has advanced, the editor verifies up to 16 pages back to the exact base commit and source, then shows only the intervening changes. It leaves local drafts, the comparison base and the server alone. If the chain cannot be verified, download the local project before reopening the branch.
+
 Choose **Compare diagrams** to evaluate the before and after models on demand, with the selected declaration highlighted where available. To recover a full source revision, expand **Download a full .sysml copy**. Check the file locally or import it under a new alias through the normal confirmation flow. This creates a separate project with new identities and its own history. A source export excludes positions and unsaved drafts.
 
 **Prepare reversal** stages a local change for an eligible rename, type or value edit. For example, restore the previous width after a different author renamed a part. Check that the part keeps its new name. Apply the draft, inspect **Save to Flexo**, then confirm to append a new commit. No branch pointer is moved. Local changes, later edits to the same member, additions and unverified transitions can prevent a reversal.
