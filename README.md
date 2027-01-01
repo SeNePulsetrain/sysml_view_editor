@@ -229,7 +229,7 @@ This implementation supports a bounded source/structure editing workflow. It doe
 
 ## Open a local copy from Flexo
 
-The local gateway compresses large browser engines and scripts when the browser accepts gzip. Browsers can revalidate public build assets. The launcher and Flexo API responses retain `Cache-Control: no-store`.
+The local gateway compresses large browser engines and scripts when the browser accepts gzip. For up to a day the browser can reuse the versioned OpenSysML runtime and its bundled worker in an already open tab. This can let **Apply source** finish during a server interruption. Browser caches may be evicted. Before a pause, use **Download project** to keep both source and drafts. If the gateway disconnects, leave the tab open, restart the same gateway and check for updates before requesting a fresh review. Other public build assets require revalidation. The launcher and Flexo API responses retain `Cache-Control: no-store`.
 
 On a trusted, single-user machine, build the editor with `npm ci` and `npm run build`. Supply a short-lived, read-only bearer token in the server process environment as `FLEXO_TOKEN`. Never put it in a browser URL, a Vite variable or a tracked file. Run `npm run preview:flexo` and visit `http://127.0.0.1:4180/app`. The ordinary static build and preview do not connect to Flexo.
 

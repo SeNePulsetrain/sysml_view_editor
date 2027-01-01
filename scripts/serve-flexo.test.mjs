@@ -493,6 +493,71 @@ test('compresses large public engine binaries only on request and revalidates th
   assert.deepEqual(calls, []);
 });
 
+test('a warm tab can reuse its semantic worker and only the pinned runtime pair', async (t) => {
+  const { directory, url: plain } = await gateway(t);
+  const marker = /<meta name="flexo-runtime" content="([a-f0-9]{64})">/;
+  const launcher = async (url) => (await fetch(url + '/app')).text();
+  assert.doesNotMatch(await launcher(plain), marker);
+  const path = '/vendor/opensysml/';
+  const file = (name) => join(directory, path, name);
+  await mkdir(file(''));
+  await mkdir(join(directory, 'assets'));
+  const worker = '/assets/semantic.worker-Ab0_cd-E.js';
+  for (const asset of [worker, '/assets/semantic.worker.js'])
+    await writeFile(join(directory, asset), 'worker');
+  const wasm = 'wasm'.repeat(4096);
+  await writeFile(file('sysml-wasm.wasm'), wasm);
+  await writeFile(file('wasm_exec.js'), 'host');
+  const start = async () => {
+    const url = await listen(
+      t,
+      await createFlexoServer({ token: auth }, directory),
+    );
+    const [, id] = (await launcher(url)).match(marker);
+    return { url, prefix: path + id + '/' };
+  };
+  const old = await start();
+  for (const [asset, content] of [
+    [worker, 'worker'],
+    [old.prefix + 'sysml-wasm.wasm', wasm],
+    [old.prefix + 'wasm_exec.js', 'host'],
+  ]) {
+    const response = await fetch(old.url + asset);
+    assert.equal(
+      response.headers.get('cache-control'),
+      'private, max-age=86400, immutable',
+    );
+    assert.equal(await response.text(), content);
+  }
+  for (const asset of [path + 'wasm_exec.js', '/assets/semantic.worker.js']) {
+    const response = await fetch(old.url + asset);
+    assert.equal(response.headers.get('cache-control'), 'private, no-cache');
+  }
+  await writeFile(file('wasm_exec.js'), 'new host');
+  const next = await start();
+  assert.notEqual(old.prefix, next.prefix);
+  assert.equal(
+    await (await fetch(old.url + old.prefix + 'wasm_exec.js')).text(),
+    'host',
+  );
+  assert.equal(
+    await (await fetch(next.url + next.prefix + 'wasm_exec.js')).text(),
+    'new host',
+  );
+  await writeFile(file('sysml-wasm.wasm'), 'new engine');
+  const updated = await start();
+  assert.notEqual(next.prefix, updated.prefix);
+  for (const asset of [
+    old.prefix + 'sysml-wasm.wasm',
+    next.prefix + 'wasm_exec.js',
+    updated.prefix + 'sample.sysml',
+  ]) {
+    const missing = await fetch(updated.url + asset);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get('cache-control'), 'no-store');
+  }
+});
+
 test('the browser cache never covers the launcher, API or model files', async (t) => {
   const { url } = await gateway(t);
   for (const path of [

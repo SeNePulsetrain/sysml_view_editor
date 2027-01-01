@@ -61,16 +61,36 @@ function compressedAssets() {
   };
 }
 
-// The worker timeout includes downloading the engines. Revalidate only
-// public build assets. The launcher and every Flexo response stay no-store.
-async function sendAsset(path, data, req, res, encode) {
+// Keep only the public semantic runtime available to a warm tab. A new
+// build must never serve a different engine under an old runtime URL.
+async function semanticRuntime(files) {
+  const bundle = new Map();
+  const version = createHash('sha256');
+  for (const name of ['wasm_exec.js', 'sysml-wasm.wasm']) {
+    const path = '/vendor/opensysml/' + name;
+    if (!files.has(path)) return;
+    const data = await readFile(files.get(path));
+    version.update(createHash('sha256').update(data).digest());
+    bundle.set(name, data);
+  }
+  const id = version.digest('hex');
+  return { id, prefix: '/vendor/opensysml/' + id + '/', bundle };
+}
+
+async function sendAsset(path, data, req, res, encode, pinned = false) {
   const extension = extname(path);
   res.setHeader('Content-Type', types[extension] ?? 'application/octet-stream');
   const bundled = path.startsWith('/vendor/') || path.startsWith('/assets/');
   if (bundled && ['.wasm', '.js', '.css', '.gz'].includes(extension)) {
     const tag = 'W/"' + createHash('sha256').update(data).digest('hex') + '"';
     res.setHeader('ETag', tag);
-    res.setHeader('Cache-Control', 'private, no-cache');
+    const worker = /^\/assets\/semantic\.worker-[\w-]{8}\.js$/.test(path);
+    res.setHeader(
+      'Cache-Control',
+      pinned || worker
+        ? 'private, max-age=86400, immutable'
+        : 'private, no-cache',
+    );
     res.setHeader('Vary', 'Accept-Encoding');
     if (req.headers['if-none-match'] === tag) return res.writeHead(304).end();
     if (
@@ -101,15 +121,25 @@ async function assets(directory, imports) {
   }
   const html = await readFile(files.get('/index.html'), 'utf8');
   if (!html.includes('<head>')) throw new Error('Missing editor entry point.');
+  const runtime = await semanticRuntime(files);
+  const marker = runtime
+    ? `<meta name="flexo-runtime" content="${runtime.id}">`
+    : '';
   const launcher = html.replace(
     '<head>',
     '<head><meta name="flexo-gateway" content="enabled">' +
+      marker +
       (imports ? '<meta name="flexo-import" content="enabled">' : ''),
   );
   return async (path, req, res) => {
     if (['/', '/app', '/app/', '/index.html'].includes(path)) {
       res.writeHead(200, { 'Content-Type': types['.html'] }).end(launcher);
       return;
+    }
+    if (runtime && path.startsWith(runtime.prefix)) {
+      const data = runtime.bundle.get(path.slice(runtime.prefix.length));
+      if (!data) return res.writeHead(404).end();
+      return sendAsset(path, data, req, res, encode, true);
     }
     const file = files.get(path);
     if (!file) return res.writeHead(404).end();

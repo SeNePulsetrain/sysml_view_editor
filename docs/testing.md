@@ -169,6 +169,8 @@ Local Linux Chromium results do not establish Safari behavior. Before release, r
 
 ## Flexo exercise
 
+After `npm run build`, run `node scripts/check-flexo-interruption.mjs` with Playwright Chromium installed. It opens a synthetic file through the loopback gateway, stops the gateway, applies a draft in the same tab and verifies the downloaded project. This tests a warm browser cache. Reloading or clearing that cache requires a live gateway again. Request interception turns off Chromium's HTTP cache, so this check uses a real server and a disposable profile.
+
 Run `node --test scripts/flexo-checkpoint.test.mjs scripts/flexo-save-recovery.test.mjs` to exercise local contention. Only one replacement based on the same checkpoint can win. A pending save blocks adoption, a mismatched operation cannot replace it and an existing lock survives a failed attempt.
 
 Run `node scripts/check-flexo-transfer.mjs` with the local converter on port 5182 to check the [conflict choices](../README.md#resolve-a-rejected-lab-save) against synthetic graphs and Toolkit. The matrix covers same-field conflicts, independent edits, additions, matching changes, name collisions and rejection of a substituted ID or hidden field. A four-commit sequence checks successive renames and an altered intermediate graph. This check needs no writable server.
