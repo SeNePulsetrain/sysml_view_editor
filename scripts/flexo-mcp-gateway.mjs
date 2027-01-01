@@ -93,7 +93,7 @@ function api(port) {
     try {
       const status = response.statusCode;
       if (status === 409 || status === 412) throw new LabError(stale);
-      if (status === 422 && path === '/review')
+      if (status === 422 && (path === '/review' || path === '/preview'))
         throw new LabError(
           'The gateway refused this change. Check the proposed edit.',
         );
@@ -109,12 +109,25 @@ function api(port) {
   };
 }
 
-export function gateway(alias, port = 4181) {
+export function gateway(alias, port = 4181, access = 'read') {
   requireLab(
-    validAlias(alias) && Number.isInteger(port) && port > 0 && port <= 65535,
+    ['read', 'preview', 'write'].includes(access) &&
+      validAlias(alias) &&
+      Number.isInteger(port) &&
+      port > 0 &&
+      port <= 65535,
     'Invalid lab configuration.',
   );
-  const send = api(port);
+  const request = api(port);
+  // Preview clients use the same validation without requesting a ticket.
+  function send(path, signal, body) {
+    if (body !== undefined)
+      requireLab(
+        access === 'write' || (access === 'preview' && path === '/preview'),
+        'This action is disabled for this client.',
+      );
+    return request(path, signal, body);
+  }
   let selected;
 
   async function resolve(signal) {
@@ -185,7 +198,8 @@ export function gateway(alias, port = 4181) {
 
   async function review(base, text, edit, signal) {
     const { project, branch, commit } = base;
-    const result = await send('/review', signal, {
+    const preview = access === 'preview';
+    const result = await send(preview ? '/preview' : '/review', signal, {
       project,
       branch,
       commit,
@@ -193,7 +207,9 @@ export function gateway(alias, port = 4181) {
     });
     const expected = { project, branch, commit, ...edit };
     requireLab(
-      id.Check(result?.ticket) &&
+      (preview
+        ? result && !Object.hasOwn(result, 'ticket')
+        : id.Check(result?.ticket)) &&
         id.Check(result?.element) &&
         Object.entries(expected).every(([key, value]) => result[key] === value),
       'The gateway review did not match the requested change.',

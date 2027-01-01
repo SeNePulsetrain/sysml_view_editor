@@ -1,5 +1,5 @@
 // Start the controlled import gateway first. Use one process per client.
-// node scripts/flexo-mcp.mjs orchard-demo [--allow-writes] [--enable-views]
+// node scripts/flexo-mcp.mjs orchard-demo [--review-only | --allow-writes] [--enable-views]
 import { once } from 'node:events';
 import { labTools } from './flexo-mcp-tools.mjs';
 import { LabError } from './flexo-mcp-gateway.mjs';
@@ -218,17 +218,22 @@ if (import.meta.main) {
   try {
     if (
       flags.length !== new Set(flags).size ||
-      flags.some((flag) => !['--allow-writes', '--enable-views'].includes(flag))
+      flags.some(
+        (flag) =>
+          !['--allow-writes', '--review-only', '--enable-views'].includes(flag),
+      ) ||
+      (flags.includes('--allow-writes') && flags.includes('--review-only'))
     )
       throw new Error();
     await serveFlexoMcp({
       alias,
       writable: flags.includes('--allow-writes'),
+      reviewOnly: flags.includes('--review-only'),
       views: flags.includes('--enable-views'),
     });
   } catch {
     console.error(
-      'Use node scripts/flexo-mcp.mjs <synthetic-import-alias> [--allow-writes] [--enable-views] with the local gateway on port 4181.',
+      'Use node scripts/flexo-mcp.mjs <synthetic-import-alias> [--review-only | --allow-writes] [--enable-views] with the local gateway on port 4181.',
     );
     process.exitCode = 1;
   }

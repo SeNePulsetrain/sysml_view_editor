@@ -137,27 +137,24 @@ async function posted(req, limit = 4096) {
   );
 }
 
+const projectActions = new Map([
+  ['/flexo-api/review', 'review'],
+  ['/flexo-api/preview', 'preview'],
+  ['/flexo-api/transfer/check', 'checkTransfer'],
+  ['/flexo-api/transfer/accept', 'acceptTransfer'],
+]);
+
 async function serveDrawingPost(req, res, config) {
   const { drawings } = config;
   const importer = drawings && config.importer;
-  const transferAction =
-    req.url === '/flexo-api/transfer/check'
-      ? 'checkTransfer'
-      : req.url === '/flexo-api/transfer/accept'
-        ? 'acceptTransfer'
-        : undefined;
+  const byProject = projectActions.get(req.url);
   const importAction =
     req.url === '/flexo-api/import/review'
       ? 'review'
       : req.url === '/flexo-api/import/confirm'
         ? 'confirm'
         : undefined;
-  if (
-    importAction
-      ? !importer
-      : !transferAction &&
-        !['/flexo-api/review', '/flexo-api/commit'].includes(req.url)
-  )
+  if (importAction ? !importer : !byProject && req.url !== '/flexo-api/commit')
     return res.writeHead(405, { Allow: 'GET' }).end();
   if (
     req.headers.origin !== 'http://' + req.headers.host ||
@@ -167,23 +164,18 @@ async function serveDrawingPost(req, res, config) {
   const body = await posted(req).catch(() => null);
   if (!body) return send(res, 400, { error: 'Invalid review request.' });
   if (importAction) return send(res, 200, await importer[importAction](body));
-  const review = req.url === '/flexo-api/review';
   const drawing = drawings
     ? drawings.find((item) =>
-        review || transferAction
+        byProject
           ? item.project === body.project
           : item.ownsTicket(body.ticket),
       )
     : config.drawing;
-  if (!drawing || (transferAction && !drawing[transferAction]))
+  if (!drawing || (byProject && !drawing[byProject]))
     return send(res, 409, {
       error: 'Unknown drawing or expired review. Reopen the project.',
     });
-  const action = transferAction
-    ? drawing[transferAction]
-    : review
-      ? drawing.review
-      : drawing.confirm;
+  const action = byProject ? drawing[byProject] : drawing.confirm;
   return send(res, 200, await action(body));
 }
 

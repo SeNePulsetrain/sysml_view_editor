@@ -54,7 +54,7 @@ export const readViews = [
   ],
 ];
 
-export const writeViews = [
+export const reviewViews = [
   [
     'review_layout',
     'Preview a layout at the exact base commit and current layout version. Use absolute x and y coordinates from render_view. Pass empty moves to propose the first automatic layout. For overviews with empty moves, arrange may be separate-overlaps to move colliding symbols or balance-tree to center one parent above its direct children in their current left-to-right order. Inspect the preview and remaining line or label warnings. Replaces only the prior layout review in this session.',
@@ -79,16 +79,16 @@ export const writeViews = [
       onto: savedVersion,
     }),
   ],
-  [
-    'save_layout',
-    'Only after explicit approval of this layout review, append one layout revision without changing the model. Supply the reviewed base commit and layout version. Do not retry if the outcome is uncertain.',
-    object({
-      base: uuid,
-      version,
-      review: uuid,
-      confirm: Type.Literal(true),
-    }),
-  ],
+];
+export const saveView = [
+  'save_layout',
+  'Only after explicit approval of this layout review, append one layout revision without changing the model. Supply the reviewed base commit and layout version. Do not retry if the outcome is uncertain.',
+  object({
+    base: uuid,
+    version,
+    review: uuid,
+    confirm: Type.Literal(true),
+  }),
 ];
 
 function describe(model, { kind, owner }) {

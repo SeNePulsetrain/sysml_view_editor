@@ -307,6 +307,18 @@ test('two projects keep their own branch, review tickets and publish targets', a
   assert.equal((await post('review', { ...a, project: hidden })).status, 409);
   assert.equal((await post('review', { ...a, branch: project })).status, 412);
   const left = await (await post('review', a)).json();
+  assert.equal((await post('preview', { ...a, project: hidden })).status, 409);
+  assert.equal((await post('preview', { ...a, branch: project })).status, 412);
+  // More than the review capacity, without consuming the pending approval.
+  for (let i = 0; i < 20; i++) {
+    const response = await post('preview', a);
+    assert.equal(response.status, 200);
+    const preview = await response.json();
+    assert.equal(preview.project, project);
+    assert.equal(preview.commit, 'base');
+    assert.equal(Object.hasOwn(preview, 'ticket'), false);
+  }
+  assert.deepEqual(writes, []);
   const right = await (await post('review', b)).json();
   assert.equal(
     (await post('commit', { ticket: left.ticket, project: other })).status,

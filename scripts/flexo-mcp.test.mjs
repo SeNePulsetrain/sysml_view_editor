@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -8,6 +9,8 @@ import { test } from 'node:test';
 import { structureChange } from '../src/lib/workbench/entry/drawing-source.ts';
 import { inverseSource } from '../src/lib/workbench/entry/flexo-history.ts';
 import { drawingSession } from './serve-drawing.mjs';
+import { labTools } from './flexo-mcp-tools.mjs';
+import { gateway } from './flexo-mcp-gateway.mjs';
 import { serveFlexoMcp } from './flexo-mcp.mjs';
 
 const alias = 'duet';
@@ -23,11 +26,15 @@ const modern = {
   'io.modelcontextprotocol/clientCapabilities': {},
 };
 
-function stdio(t, port, writable = false, views = false) {
+function stdio(t, port, writable = false, views = false, reviewOnly = false) {
   const input = new PassThrough(),
     output = new PassThrough();
   const lines = createInterface({ input: output })[Symbol.asyncIterator]();
-  const done = serveFlexoMcp({ alias, writable, port, views }, input, output);
+  const done = serveFlexoMcp(
+    { alias, writable, port, views, reviewOnly },
+    input,
+    output,
+  );
   let next = 0;
   t.after(async () => {
     input.end();
@@ -153,6 +160,11 @@ async function fixture(t) {
           return res.end(JSON.stringify(history()));
         case route + '/' + branch + '/history?page=2':
           return res.end(JSON.stringify(history(2)));
+        case '/flexo-api/preview': {
+          const preview = await session.preview(data);
+          assert.equal(Object.hasOwn(preview, 'ticket'), false);
+          return res.end(JSON.stringify(preview));
+        }
         case '/flexo-api/review': {
           const reviewed = await session.review(data);
           state.ticket = reviewed.ticket;
@@ -238,6 +250,116 @@ test('legacy initialize and current discovery default to two read-only tools', a
   });
   assert.equal(forbidden.error.code, -32602);
   assert.deepEqual(state.posts, []);
+});
+
+test('review-only cannot be combined with write access in either order', () => {
+  for (const flags of [
+    ['--allow-writes', '--review-only'],
+    ['--review-only', '--allow-writes'],
+    ['--review-only', '--review-only'],
+  ]) {
+    const attempt = spawnSync(
+      process.execPath,
+      ['scripts/flexo-mcp.mjs', alias, ...flags],
+      { encoding: 'utf8', input: '', timeout: 15000 },
+    );
+    assert.equal(attempt.status, 1);
+    assert.match(attempt.stderr, /Use node/);
+    assert.equal(attempt.stdout, '');
+  }
+});
+test('review-only sessions can inspect proposals, but never publish a model or layout', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call, rpc } = stdio(t, port, false, true, true);
+  const listing = await rpc('tools/list', { _meta: modern });
+  assert.deepEqual(
+    listing.result.tools.map((tool) => tool.name),
+    [
+      'read_model',
+      'get_history',
+      'review_change',
+      'review_revert',
+      'rebase_change',
+      'read_view',
+      'render_view',
+      'review_layout',
+      'rebase_layout',
+    ],
+  );
+  const draft = await call('review_change', edit(base, 'width', '9'));
+  assert.equal(draft.after, source.replace('width = 8', 'width = 9'));
+  assert.equal(state.ticket, undefined);
+  assert.ok(!Object.hasOwn(draft, 'ticket'));
+  const approval = confirm(draft);
+  for (const [name, args] of [
+    ['commit_change', approval],
+    ['save_layout', { ...approval, version: 1 }],
+  ]) {
+    const reply = await rpc('tools/call', {
+      _meta: modern,
+      name,
+      arguments: args,
+    });
+    assert.equal(reply.error.code, -32602);
+  }
+  assert.deepEqual(state.posts, ['/flexo-api/preview']);
+  assert.equal(state.published, 0);
+  assert.equal((await call('read_model')).text, source);
+  const writer = stdio(t, port, true).call;
+  await writer('commit_change', approval, /unavailable/);
+  const theirs = await writer('review_change', edit(base, 'height', '13'));
+  const published = await writer('commit_change', confirm(theirs));
+  const rebased = await call('rebase_change', {
+    review: draft.review,
+    onto: published.commit,
+  });
+  assert.equal(
+    rebased.after,
+    draft.after.replace('height = 11', 'height = 13'),
+  );
+  const undo = await call('review_revert', {
+    base: published.commit,
+    commit: published.commit,
+  });
+  assert.equal(undo.after, source);
+  assert.equal(state.published, 1);
+  assert.equal((await call('read_model')).text, theirs.after);
+});
+
+test('review-only without view tools never enables writes or rendering', async (t) => {
+  const { port } = await fixture(t);
+  const { rpc } = stdio(t, port, false, false, true);
+  const listing = await rpc('tools/list', { _meta: modern });
+  assert.deepEqual(
+    listing.result.tools.map((tool) => tool.name),
+    [
+      'read_model',
+      'get_history',
+      'review_change',
+      'review_revert',
+      'rebase_change',
+    ],
+  );
+  assert.throws(() => labTools({ alias, writable: true, reviewOnly: true }));
+  const restricted = gateway(alias, port, 'preview');
+  const current = await restricted.read(AbortSignal.timeout(10000));
+  const selection = {
+    project,
+    branch,
+    commit: current.commit,
+    owner: 'Plot',
+    kind: 'overview',
+  };
+  await assert.rejects(
+    restricted.save(randomUUID(), AbortSignal.timeout(10000)),
+    /disabled/,
+  );
+  await assert.rejects(
+    restricted.layout(selection, AbortSignal.timeout(10000), undefined, {
+      base: 0,
+    }),
+    /disabled/,
+  );
 });
 
 test('two sessions require a fresh review after an independent change and a revert keeps the other edit', async (t) => {

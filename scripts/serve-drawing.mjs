@@ -65,6 +65,17 @@ function matches(body, names) {
   );
 }
 
+function reviewFields(plan) {
+  return {
+    element: plan.element,
+    oldName: plan.oldName,
+    newName: plan.newName,
+    oldType: plan.oldType,
+    newType: plan.newType,
+    ...(plan.kind ? { owner: plan.owner, kind: plan.kind } : {}),
+  };
+}
+
 // Only server-produced changes cross this boundary. The browser never supplies a
 // graph, destination or conditional header when confirming a reviewed change.
 export function drawingSession(
@@ -112,7 +123,7 @@ export function drawingSession(
     if (before !== head) throw conflict();
     return result;
   }
-  async function review(body) {
+  async function inspect(body, issueTicket) {
     ready();
     const { commit } = before;
     if (
@@ -130,6 +141,17 @@ export function drawingSession(
     });
     ready();
     if (before.commit !== commit) throw conflict();
+    const ticket = issueTicket ? register(plan, commit) : undefined;
+    return {
+      ...(ticket ? { ticket } : {}),
+      project,
+      branch,
+      commit,
+      ...reviewFields(plan),
+    };
+  }
+  // A proposal from a preview client must not evict a writer's review.
+  function register(plan, commit) {
     if (tickets.size >= 16) tickets.delete(tickets.keys().next().value);
     const ticket = randomUUID();
     tickets.set(ticket, {
@@ -138,18 +160,7 @@ export function drawingSession(
       expires: Date.now() + 300000,
       ...(resolution?.version ? { before, version: resolution.version() } : {}),
     });
-    return {
-      ticket,
-      project,
-      branch,
-      commit,
-      element: plan.element,
-      oldName: plan.oldName,
-      newName: plan.newName,
-      oldType: plan.oldType,
-      newType: plan.newType,
-      ...(plan.kind ? { owner: plan.owner, kind: plan.kind } : {}),
-    };
+    return ticket;
   }
   async function confirm(body) {
     ready();
@@ -193,7 +204,8 @@ export function drawingSession(
   return {
     project,
     branch,
-    review,
+    review: (body) => inspect(body, true),
+    preview: (body) => inspect(body, false),
     confirm,
     ownsTicket: (ticket) => tickets.has(ticket),
     ...(resolution?.history ? { history } : {}),

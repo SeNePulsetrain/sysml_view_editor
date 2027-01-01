@@ -11,7 +11,12 @@ import {
   transferSequence,
 } from '../src/lib/workbench/entry/drawing-source.ts';
 import { maxHistoryPages } from '../src/lib/workbench/entry/flexo-history.ts';
-import { readViews, writeViews, viewSession } from './flexo-mcp-views.mjs';
+import {
+  readViews,
+  reviewViews,
+  saveView,
+  viewSession,
+} from './flexo-mcp-views.mjs';
 import {
   gateway,
   LabError,
@@ -255,7 +260,7 @@ const inspect = [
     object({ page, base: Type.Optional(uuid) }),
   ),
 ];
-const edits = [
+const reviews = [
   definition(
     'review_change',
     'Check one edit against base commit. For rename, retype or value give the current owner, member name and replacement value as a string. For addition or attribute give a new member name and its type or integer as value. For definition use the package as owner and omit value. A successful review replaces the previous one in this process without saving.',
@@ -271,24 +276,40 @@ const edits = [
     'Review an independent edit again after the branch has moved. Supply the previous review and the new head as onto. Conflicts require a new explicit decision.',
     object({ review: uuid, onto: uuid }),
   ),
-  definition(
-    'commit_change',
-    'Only after explicit approval of the exact review and base, save once. Do not retry after an uncertain result or a lost response.',
-    object({ review: uuid, base: uuid, confirm: Type.Literal(true) }),
-  ),
 ];
+const publish = definition(
+  'commit_change',
+  'Only after explicit approval of the exact review and base, save once. Do not retry after an uncertain result or a lost response.',
+  object({ review: uuid, base: uuid, confirm: Type.Literal(true) }),
+);
 
-export function labTools({ alias, writable, port, views }) {
-  const tools = writable === true ? [...inspect, ...edits] : [...inspect];
+export function labTools({
+  alias,
+  writable = false,
+  reviewOnly = false,
+  port,
+  views,
+}) {
+  requireLab(
+    typeof writable === 'boolean' &&
+      typeof reviewOnly === 'boolean' &&
+      !(writable && reviewOnly),
+    'Invalid lab configuration.',
+  );
+  const access = writable ? 'write' : reviewOnly ? 'preview' : 'read';
+  const tools = [...inspect];
+  if (access !== 'read') tools.push(...reviews);
+  if (writable) tools.push(publish);
   if (views === true) {
     for (const entry of readViews) tools.push(definition(...entry));
-    if (writable === true)
-      for (const entry of writeViews) tools.push(definition(...entry));
+    if (access !== 'read')
+      for (const entry of reviewViews) tools.push(definition(...entry));
+    if (writable) tools.push(definition(...saveView));
   }
   const schemas = new Map(
     tools.map((tool) => [tool.name, Compile(tool.inputSchema)]),
   );
-  const call = session(gateway(alias, port), alias);
+  const call = session(gateway(alias, port, access), alias);
   function accepts(name, args) {
     return schemas.get(name)?.Check(args) === true;
   }

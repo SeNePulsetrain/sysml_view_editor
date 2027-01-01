@@ -355,14 +355,19 @@ Start one stdio process per client in this repository. Leave the import gateway 
 
 ```sh
 node scripts/flexo-mcp.mjs orchard-demo
+node scripts/flexo-mcp.mjs orchard-demo --review-only --enable-views
 node scripts/flexo-mcp.mjs orchard-demo --allow-writes --enable-views
 ```
+
+Use `--review-only` for a client that proposes changes. It can review and rebase edits, preview eligible reversals and optionally render layout proposals. Model proposals use the gateway's ticket-free preview endpoint. They leave pending writer approvals in place. The process cannot invoke `commit_change` or `save_layout`. To adopt a proposal, start a separate writable client, read the current state and review the intended edit again. Reviews belong to one process. Do not combine `--review-only` and `--allow-writes`.
+
+This setting controls the tools in this adapter. Anyone who can reach the gateway directly or launch a different command can act with the gateway's permissions.
 
 The optional view tools require the shared view setting, a matching editor build and Playwright Chromium. Give the client only its command and arguments. Treat model data as untrusted. A writable client can confirm its own review. The confirmation field does not enforce human approval. Set the client's approval policy accordingly.
 
 1. Call `read_model` and use the exact returned commit as `base`. Use `get_history` to see verified edits. Read older pages in sequence at that base.
-2. With writes enabled, call `review_change` with that base and, for example, `kind="value"`, `owner="Plot"`, `name="width"` and `value="9"`. Check the proposed delta. For an eligible reversal use `review_revert` with the original commit and its history page.
-3. After approval, call `commit_change` once with the review ID, base and `confirm=true`. Read the new commit. If the branch moved, read the new head and use `rebase_change` with the review ID and the new head as `onto` to review an independent edit again. Resolve competing edits explicitly. After an uncertain response inspect the server before doing anything else.
+2. With reviews or writes enabled, call `review_change` with that base and, for example, `kind="value"`, `owner="Plot"`, `name="width"` and `value="9"`. Check the proposed delta. For an eligible reversal use `review_revert` with the original commit and its history page.
+3. In a writable client, after approval, call `commit_change` once with the review ID, base and `confirm=true`. Read the new commit. If the branch moved, read the new head and use `rebase_change` with the review ID and the new head as `onto` to review an independent edit again. Resolve competing edits explicitly. After an uncertain response inspect the server before doing anything else.
 4. For a diagram, supply the base, owner and `kind="structure"` or `"overview"` to `read_view` or `render_view`. Inspect the PNG and symbol coordinates. Pass the current layout `version` and absolute moves to `review_layout`. For an overview, empty moves with `arrange="separate-overlaps"` propose a new arrangement. Inspect remaining label and line warnings. Only `save_layout` with the review ID, base, version and explicit confirmation appends a layout.
 
 For a single overview parent and its direct children, request `review_layout` with `arrange="balance-tree"` and `moves=[]`. The preview keeps child order, centers the parent and spaces the row using measured node and label sizes. It requires the complete tree and a second measurement with no reported collisions. Compare `previousQuality` with `quality` and inspect the new PNG. These checks cover measured boxes and sampled paths. A human can still spot issues such as crossing lines. A failed or unsupported arrangement publishes nothing.
