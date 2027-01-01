@@ -74,6 +74,7 @@ const receipt = validator(
   'Invalid Flexo commit',
 );
 export class FlexoBlockedError extends Error {}
+export class FlexoConflictError extends FlexoBlockedError {}
 
 const unknownOutcome =
   'The save outcome is unknown. Check the Flexo branch before trying again. Your local copy is unchanged.';
@@ -374,7 +375,7 @@ async function post(
     throw new Error('Could not reach the Flexo gateway for review.');
   });
   if (response.status === 412) {
-    throw new FlexoBlockedError(
+    throw new FlexoConflictError(
       'The Flexo branch has changed. Reopen it before trying again. Your local copy is unchanged.',
     );
   }
@@ -392,7 +393,7 @@ async function post(
       'code' in data &&
       data.code === 'branch-busy'
     )
-      throw new FlexoBlockedError(
+      throw new FlexoConflictError(
         'Another save is in progress on this Flexo branch. Reopen it before trying again. Your local copy is unchanged.',
       );
     const reason =

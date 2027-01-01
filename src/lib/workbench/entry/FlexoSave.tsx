@@ -14,10 +14,12 @@ import {
   commitChange,
   matchesReview,
   FlexoBlockedError,
+  FlexoConflictError,
   prepareReview,
   type ChangeKind,
   type FlexoReview,
 } from './flexo-save-client';
+import { FlexoComparison } from './FlexoComparison';
 import './FlexoSave.css';
 
 type Props = {
@@ -32,11 +34,12 @@ type State =
   | { stage: 'closed' }
   | { stage: 'loading'; kind: ChangeKind }
   | { stage: 'review' | 'saving'; review: FlexoReview }
-  | { stage: 'error'; message: string; kind: ChangeKind };
+  | { stage: 'error'; message: string; kind: ChangeKind; conflict: boolean };
 
 function failure(error: unknown, kind: ChangeKind): State {
   return {
     stage: 'error',
+    conflict: error instanceof FlexoConflictError,
     kind,
     message:
       error instanceof Error
@@ -286,6 +289,14 @@ function SaveDialog(props: Props) {
               {state.message}
             </div>
           )}
+          {state.stage === 'error' &&
+            state.conflict &&
+            props.project.drafts[0] && (
+              <FlexoComparison
+                base={props.snapshot}
+                local={props.project.drafts[0].text}
+              />
+            )}
           {saving && (
             <p role="status">Saving the change. Keep this window open…</p>
           )}

@@ -391,6 +391,90 @@ for (const [outcome, scenario, message] of [
     const confirm = button(page, 'Confirm rename');
     await confirm.click();
     await expect(saveDialog(page).getByRole('alert')).toContainText(message);
+    const compare = button(page, 'Compare with Flexo');
+    if (outcome === 'lost') {
+      await expect(compare).toHaveCount(0);
+    } else {
+      const remote = firstText.replace('part label :', 'part serverLabel :');
+      let reads = 0;
+      await page.route('**/flexo-api/**/snapshot', async (route) => {
+        const req = route.request();
+        expect(req.method()).toBe('GET');
+        expect(req.postData()).toBeNull();
+        expect(req.headers()['x-flexo-client']).toBe('editor');
+        expect(new URL(req.url()).pathname).toBe(
+          `/flexo-api/projects/${project}/branches/${branch}/snapshot`,
+        );
+        reads++;
+        const mismatch = outcome === 'stale' && reads === 1;
+        const unchanged = outcome === 'busy' && reads === 1;
+        await route.fulfill({
+          json: {
+            project,
+            branch: mismatch ? project : branch,
+            commit: unchanged
+              ? firstCommit
+              : reads === 3
+                ? thirdCommit
+                : secondCommit,
+            text: mismatch
+              ? 'hidden source'
+              : unchanged
+                ? firstText
+                : reads === 3
+                  ? secondText
+                  : remote,
+            count: 19,
+            pages: 1,
+          },
+        });
+      });
+      const dialog = saveDialog(page);
+      await compare.click();
+      if (outcome === 'stale') {
+        await expect(dialog).toContainText(
+          'Could not load a matching Flexo snapshot',
+        );
+        await expect(dialog).not.toContainText('hidden source');
+      } else {
+        await expect(dialog).toContainText('still at the base commit');
+        await page.setViewportSize({ width: 390, height: 844 });
+      }
+      await button(page, 'Refresh comparison').click();
+      const localSide = dialog.getByRole('region', { name: 'Local draft' });
+      const serverSide = dialog.getByRole('region', { name: 'Flexo source' });
+      await expect(localSide).toContainText('part spot : Dot;');
+      await expect(serverSide).toContainText('part serverLabel : Dot;');
+      await expect(serverSide).toContainText(secondCommit.slice(0, 8));
+      await expect(dialog).toContainText(
+        'Formatting and qualified names may differ.',
+      );
+      await expect(dialog).not.toContainText('still at the base commit');
+      expect(
+        await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      await button(page, 'Show full source').click();
+      await expect(localSide).toContainText('package Drawing');
+      await expect(serverSide).toContainText('package Drawing');
+      await expect(confirm).toBeDisabled();
+      await expect(
+        localSide.getByText('part spot : Dot;', { exact: true }),
+      ).toHaveText('part spot : Dot;');
+      await expect(
+        serverSide.getByText('part serverLabel : Dot;', { exact: true }),
+      ).toHaveText('part serverLabel : Dot;');
+      await button(page, 'Show differing range').click();
+      await expect(serverSide).not.toContainText('package Drawing');
+      expect(reads).toBe(2);
+      await button(page, 'Refresh comparison').click();
+      await expect(dialog).toContainText('The source text matches');
+      await expect(serverSide).toContainText('part spot : Dot;');
+      await expect(localSide).toContainText('part spot : Dot;');
+      await expect(confirm).toBeDisabled();
+      expect(reads).toBe(3);
+      if (outcome === 'busy')
+        await page.setViewportSize({ width: 1440, height: 900 });
+    }
     await expect(confirm).toBeDisabled();
     await button(page, 'Cancel').click();
     await expect(button(page, 'Save to Flexo')).toBeDisabled();
