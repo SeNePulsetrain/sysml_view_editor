@@ -48,7 +48,7 @@ export function measureEdges(pane) {
   return { paths, total: groups.length, nodeOverflow };
 }
 
-function intersects(a, b, margin = 0) {
+export function intersects(a, b, margin = 0) {
   return (
     a.x < b.x + b.width + margin &&
     b.x < a.x + a.width + margin &&
@@ -148,6 +148,14 @@ function nearest(box, anchors, candidates) {
     );
 }
 
+export function nextTo(original, anchors) {
+  return nearest(
+    original,
+    anchors,
+    anchors.flatMap((target) => neighbors(original, target)),
+  );
+}
+
 // Only use minimum clearance if a second obstacle blocks the preferred
 // spacing. Keep the original axis preference and strictly reduce travel.
 function tighterGap(box, current, others) {
@@ -186,11 +194,7 @@ export function separated(symbols) {
   );
   const firstMove = anchors.length;
   for (const original of queue) {
-    const location = nearest(
-      original,
-      anchors,
-      anchors.flatMap((target) => neighbors(original, target)),
-    );
+    const location = nextTo(original, anchors);
     requireLab(
       location,
       'Move these symbols manually within the layout bounds.',

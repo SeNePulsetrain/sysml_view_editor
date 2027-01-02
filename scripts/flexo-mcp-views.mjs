@@ -22,6 +22,7 @@ import {
   uuid,
 } from './flexo-mcp-gateway.mjs';
 import { inspectGeometry, separated } from './flexo-mcp-geometry.mjs';
+import { improveLayout } from './flexo-mcp-improve.mjs';
 import { balanceTree } from './flexo-mcp-tree.mjs';
 import { layoutProposal, proposedMoves } from './flexo-mcp-layout-proposal.mjs';
 import { alignPackage } from './flexo-mcp-package.mjs';
@@ -81,13 +82,21 @@ export const readViews = [
 export const reviewViews = [
   [
     'review_layout',
-    'Preview a layout at the exact base commit and current layout version. Use absolute x and y coordinates from render_view. Pass empty moves to propose the first automatic layout. For overviews with empty moves, arrange may be separate-overlaps to move colliding symbols or balance-tree to center one parent above its direct children in their current left-to-right order. For a package overview use align-package with empty moves to layer definitions, members and shared types. Inspect the preview and remaining line or label warnings. Replaces only the prior layout review in this session. Pass only layoutProposal, when present, for independent review in another client.',
+    'Preview a layout at the exact base commit and current layout version. Use absolute x and y coordinates from render_view. Pass empty moves to propose the first automatic layout. For overviews with empty moves, arrange may be separate-overlaps to move colliding symbols or balance-tree to center one parent above its direct children in their current left-to-right order. For a package overview use align-package with empty moves to layer definitions, members and shared types. Use improve with empty moves to repair measured overview or package overlaps and routing issues. For saved versions explicitly supply movable symbol IDs from render_view. All others stay fixed. Inspect previousQuality, quality and the preview. Replaces only the prior layout review in this session. Pass only layoutProposal, when present, for independent review in another client.',
     object({
       ...choice,
       version,
       moves: Type.Array(move, { maxItems: 64 }),
+      movable: Type.Optional(
+        Type.Array(move.properties.symbol, {
+          minItems: 1,
+          maxItems: 64,
+          uniqueItems: true,
+        }),
+      ),
       arrange: Type.Optional(
         Type.Union([
+          Type.Literal('improve'),
           Type.Literal('separate-overlaps'),
           Type.Literal('balance-tree'),
           Type.Literal('align-package'),
@@ -169,14 +178,7 @@ function metadata({ definition, sourceHash, revision }) {
   };
 }
 
-async function draw(
-  render,
-  spec,
-  presentation,
-  label,
-  signal,
-  balance = false,
-) {
+async function draw(render, spec, presentation, label, signal, arrangement) {
   const { owner, kind } = spec.key;
   const { geometry, ...scene } = await render(
     spec.definition,
@@ -195,7 +197,8 @@ async function draw(
       }))
     : scene.symbols;
   const image = { ...scene, quality, positions, symbols };
-  if (balance) {
+  if (arrangement === 'improve') return { image, geometry };
+  if (arrangement === 'balance-tree' || arrangement === 'align-package') {
     const arrange = kind === 'package' ? alignPackage : balanceTree;
     image.tree = arrange(symbols, scene.edges, geometry);
   }
@@ -216,10 +219,20 @@ function applyMoves(initial, moves) {
   return positions;
 }
 
-function checkArrangement({ arrange, kind, moves }) {
+function checkArrangement({ arrange, kind, moves, movable, version }) {
+  requireLab(
+    movable === undefined || arrange === 'improve',
+    'Use movable only with improve.',
+  );
+  requireLab(
+    arrange !== 'improve' || !version || movable?.length,
+    'Explicitly list movable symbols for a saved layout.',
+  );
   if (arrange === undefined) return;
   requireLab(
-    ['separate-overlaps', 'balance-tree', 'align-package'].includes(arrange),
+    ['separate-overlaps', 'balance-tree', 'align-package', 'improve'].includes(
+      arrange,
+    ),
     'Unknown layout arrangement.',
   );
   requireLab(
@@ -235,10 +248,14 @@ async function preview(render, spec, args, signal) {
   const balance =
     args.arrange === 'balance-tree' || args.arrange === 'align-package';
   const label = 'Preview v' + (spec.revision.version + 1);
+  if (args.arrange === 'improve')
+    return improveLayout(spec, args.movable, (presentation) =>
+      draw(render, spec, presentation, label, signal, 'improve'),
+    );
   const initial =
     before && !args.arrange
       ? before
-      : await draw(render, spec, before, label, signal, balance);
+      : await draw(render, spec, before, label, signal, args.arrange);
   const requested = balance
     ? initial.tree
     : args.arrange
@@ -261,7 +278,7 @@ async function preview(render, spec, args, signal) {
     sourceHash: spec.sourceHash,
   };
   const { tree, ...image } = moves.length
-    ? await draw(render, spec, presentation, label, signal, balance)
+    ? await draw(render, spec, presentation, label, signal, args.arrange)
     : initial;
   if (balance)
     requireLab(
@@ -524,7 +541,11 @@ export function viewSession(client, current, block, render = renderView) {
     const spec = await load(args, signal);
     requireLab(args.version === spec.revision.version, staleLayout);
     const candidate = await preview(render, spec, args, signal);
-    if (args.arrange === 'balance-tree' || args.arrange === 'align-package')
+    if (
+      args.arrange === 'balance-tree' ||
+      args.arrange === 'align-package' ||
+      args.arrange === 'improve'
+    )
       await unchanged(spec, signal);
     return stage(spec, candidate, signal);
   }
