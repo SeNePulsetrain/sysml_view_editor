@@ -104,7 +104,7 @@ async function client(t, respond) {
   return { paths, call, send, receive };
 }
 
-test('usage launcher accepts exactly one project and branch and exposes only the two read tools', () => {
+test('usage launcher accepts exactly one project and branch and exposes only the read tools', () => {
   const launch = (...args) =>
     spawnSync(process.execPath, ['scripts/flexo-usage-mcp.mjs', ...args], {
       encoding: 'utf8',
@@ -122,7 +122,7 @@ test('usage launcher accepts exactly one project and branch and exposes only the
   const { tools } = JSON.parse(valid.stdout).result;
   assert.deepEqual(
     tools.map((t) => t.name),
-    [inspect, preview],
+    [inspect, preview, 'locate_library_element', 'resolve_library_type'],
   );
   for (const tool of tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
@@ -247,3 +247,81 @@ test(
     assert.equal((await receive()).id, 2);
   },
 );
+
+test('element lookups bind the caller request, check paths and hide unexpected data', async (t) => {
+  const name = 'locate_library_element';
+  const element = randomUUID();
+  const valid = { root, element, checked: 2, paths: [[root, oldPin]] };
+  const reports = [
+    valid,
+    { ...valid, element: randomUUID() },
+    { ...valid, root: oldPin },
+    { ...valid, paths: [[oldPin]] },
+    {
+      ...valid,
+      paths: [
+        [root, oldPin],
+        [root, oldPin],
+      ],
+    },
+    { ...valid, paths: [[root, oldPin, root]] },
+    {
+      ...valid,
+      paths: [
+        [root, oldPin],
+        [root, newPin, { project: randomUUID(), commit: randomUUID() }],
+      ],
+      checked: 3,
+    },
+    { ...valid, text: secret },
+  ];
+  const { call, paths } = await client(t, (_, res) =>
+    res.end(JSON.stringify(reports[paths.length - 1])),
+  );
+  for (const invalid of [
+    { base },
+    { base, element: '../secret' },
+    { base, element, project },
+  ])
+    assert.equal((await call(name, invalid)).error.code, -32602);
+  assert.equal(paths.length, 0);
+  assert.deepEqual(
+    (await call(name, { base, element })).result.structuredContent,
+    valid,
+  );
+  for (let i = 1; i < reports.length; i++)
+    assert.equal((await call(name, { base, element })).result.isError, true);
+  assert.ok(paths.every((url) => url === path + '/elements/' + element));
+});
+
+test('typed lookup accepts only the requested root and one distinct external declaration', async (t) => {
+  const element = randomUUID(),
+    target = randomUUID();
+  const valid = {
+    root,
+    checked: 2,
+    element,
+    paths: [[root]],
+    typing: { element: target, path: [root, oldPin] },
+  };
+  const reports = [
+    valid,
+    { ...valid, typing: undefined },
+    { ...valid, typing: { element, path: [root, oldPin] } },
+    { ...valid, typing: { element: target, path: [root] } },
+    {
+      ...valid,
+      typing: { element: target, path: [root, oldPin], name: secret },
+    },
+  ];
+  const { call, paths } = await client(t, (_, res) =>
+    res.end(JSON.stringify(reports[paths.length - 1])),
+  );
+  const query = () => call('resolve_library_type', { base, element });
+  assert.deepEqual((await query()).result.structuredContent, valid);
+  for (let i = 1; i < reports.length; i++)
+    assert.equal((await query()).result.isError, true);
+  assert.ok(
+    paths.every((url) => url === path + '/elements/' + element + '/typing'),
+  );
+});

@@ -1,3 +1,4 @@
+import { readLocations } from './flexo-library-location.mjs';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { checkImpactDetails } from '../src/lib/workspace/project/proposal-impact.ts';
@@ -5,14 +6,16 @@ import { readUsageReport } from '../src/lib/workspace/project/usage-report.ts';
 import { FlexoReaderError } from './flexo-reader.mjs';
 
 export function usageRoute(url) {
+  const typing = url.endsWith('/typing');
   const match =
-    /^\/flexo-api\/projects\/([a-f\d-]{36})\/branches\/([a-f\d-]{36})\/usage\/([a-f\d-]{36})(?:\/([a-f\d-]{36})\/([a-f\d-]{36})\/([a-f\d-]{36}))?$/i.exec(
-      url,
+    /^\/flexo-api\/projects\/([a-f\d-]{36})\/branches\/([a-f\d-]{36})\/usage\/([a-f\d-]{36})(?:\/elements\/([a-f\d-]{36})|\/([a-f\d-]{36})\/([a-f\d-]{36})\/([a-f\d-]{36}))?$/i.exec(
+      typing ? url.slice(0, -7) : url,
     );
   if (!match) return;
   const ids = match.slice(1).filter(Boolean);
+  if (typing && ids.length !== 4) return;
   if (ids.every((id) => /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)))
-    return ids;
+    return typing ? [...ids, 'typing'] : ids;
 }
 
 // Share work only within the same launcher and only while a check runs.
@@ -78,7 +81,9 @@ export function usageInspector({ endpoint, token, size }, withImpact = false) {
           details,
         };
       }
-      return readUsageReport(data, request);
+      return request.length === 4 || request.length === 5
+        ? readLocations(data, request)
+        : readUsageReport(data, request);
     } catch {
       throw new FlexoReaderError(
         'Cannot verify the library snapshot. Check permissions and reopen the project.',
