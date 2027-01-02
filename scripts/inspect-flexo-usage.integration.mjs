@@ -68,6 +68,34 @@ test('only an opted-in local reader can simulate a library change and only count
   });
   assert.equal(stale.status, 502);
   assert.doesNotMatch(await stale.text(), /test-only|Shapes|Mark/);
+  const lookup = route + '/elements/' + id(7);
+  assert.equal((await native(ordinary + lookup, { headers })).status, 404);
+  assert.equal(
+    (await native(gateway + lookup + '?latest=1', { headers })).status,
+    404,
+  );
+  const hits = await native(gateway + lookup, { headers });
+  assert.equal(hits.status, 200);
+  assert.deepEqual(await hits.json(), {
+    root,
+    element: id(7),
+    checked: 2,
+    paths: [[root], [root, from]],
+  });
+  const resolve = route + '/elements/' + id(77) + '/typing';
+  assert.equal(
+    (await native(gateway + route + '/typing', { headers })).status,
+    404,
+  );
+  const target = await native(gateway + resolve, { headers });
+  assert.equal(target.status, 200);
+  assert.deepEqual(await target.json(), {
+    root,
+    element: id(77),
+    checked: 2,
+    paths: [[root]],
+    typing: { element: id(78), path: [root, from] },
+  });
   const before = paths.length;
   const [result, peer, snapshot] = await Promise.all([
     native(gateway + change, { headers }),
@@ -133,6 +161,22 @@ function install(t, advanced = false, extra = []) {
                 : pin.text,
         );
       const elements = [{ '@id': id(7), '@type': 'Package' }];
+      if (pin === root)
+        elements.push({
+          '@id': id(77),
+          '@type': 'PartUsage',
+          declaredName: 'spot',
+          qualifiedName: 'Drawing::Canvas::spot',
+        });
+      if (pin === from)
+        elements.push({
+          '@id': id(78),
+          '@type': 'PartDefinition',
+          declaredName: 'Mark',
+          qualifiedName: 'Shapes::Mark',
+        });
+      if (pin.extraRow) elements.push(pin.extraRow);
+
       if (pin === root)
         elements.push({
           '@id': id(8),
@@ -287,4 +331,42 @@ test('reusing a verified read never shares mutable documents between comparison 
     paths.filter((r) => r.path.endsWith('/commits/' + extra.commit)).length,
     1,
   );
+});
+
+test('resolved types require an unambiguous server row in the declaring toolkit unit', async (t) => {
+  const { locateElement } = await import('./flexo-library-location.mjs');
+  const args = [root.project, branch, root.commit, id(77), 'typing'];
+  for (const extraRow of [
+    {
+      '@id': id(79),
+      '@type': 'PartDefinition',
+      qualifiedName: 'Shapes::Mark',
+      declaredName: 'Mark',
+    },
+    {
+      '@id': id(78),
+      '@type': 'PartDefinition',
+      qualifiedName: 'Other::Mark',
+      declaredName: 'Mark',
+    },
+    {
+      '@id': id(77),
+      '@type': 'PartUsage',
+      qualifiedName: 'Other::spot',
+      declaredName: 'spot',
+    },
+  ]) {
+    install(t, false, [
+      {
+        project: id(10),
+        commit: id(11),
+        text: 'package Other { part def Mark; }',
+        extraRow,
+      },
+    ]);
+    await assert.rejects(locateElement(config, args));
+    t.mock.restoreAll();
+  }
+  install(t, true);
+  await assert.rejects(locateElement(config, args), /Unverified/);
 });

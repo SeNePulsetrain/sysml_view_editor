@@ -16,6 +16,7 @@ import type {
 } from '$lib/workspace/project';
 import type { EditProposal, SemanticCommand } from '$lib/workspace/editing';
 import type { EvaluatedView } from '$lib/workspace/views';
+import { ConnectionEditForm } from './ConnectionEditForm';
 import { NewPartForm, NewConnectionForm } from './StructuralAuthoring';
 
 const dialogTitles = {
@@ -24,6 +25,7 @@ const dialogTitles = {
   view: 'New view',
   part: 'New part',
   connection: 'Connect ports',
+  editConnection: 'Edit connection',
   drawing: 'Edit drawing',
   proposal: 'Review source change',
 };
@@ -117,6 +119,16 @@ export function WorkbenchDialogs({
           model={model}
           selected={selected}
           view={view}
+          busy={busy}
+          onClose={onClose}
+          onReview={onReviewView}
+        />
+      )}
+      {kind === 'editConnection' && (
+        <ConnectionEditForm
+          model={model}
+          view={view}
+          selected={selected}
           busy={busy}
           onClose={onClose}
           onReview={onReviewView}
@@ -287,6 +299,16 @@ function ProposalReview({
         Review the exact source changes. All project sources have been
         validated.
       </p>
+      {proposal.command.kind === 'editConnection' &&
+        proposal.command.change === 'remove' && (
+          <p className="endpoint-summary">
+            Remove{' '}
+            <strong>
+              {proposal.command.owner}::{proposal.command.name}
+            </strong>{' '}
+            from the model and all views. Its ports remain.
+          </p>
+        )}
       {proposal.viewPreview && (
         <ScopeDetails
           view={proposal.viewPreview}

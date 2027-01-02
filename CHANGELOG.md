@@ -6,6 +6,10 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Locate element UUIDs across pinned libraries and inspect a shortest dependency path for every matching revision. Resolve an imported part type to its verified declaration UUID and pinned library.
+- Change either port or remove a named connection in a local interconnection diagram. Review the exact SysML edit before applying it and use **Undo source** to restore the previous connection.
+- Fit larger overview previews and separate labels for repeated type usages while keeping fixed symbols in place.
+- Persist proposals and approvals for reversible model edits on a dedicated local test server. Check competing proposals with three MCP clients.
 - Check up to eight model proposals against one verified history and identify competing edits before requesting approval.
 - Separate proposal and review accounts on an optional local team gateway. Keep the decision history and verified receipts across restarts.
 - Check the reverse operation before approving a part or integer attribute edit. Preview a connection between two local parts with the toolkit. In the [isolated wiring lab](docs/flexo-model-changes.md#reconnect-a-part-in-the-disposable-wiring-lab), review and reverse an endpoint change on a new test project.

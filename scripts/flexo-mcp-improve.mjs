@@ -99,7 +99,7 @@ function measure({ image, geometry }) {
         nodes.has(from) &&
         nodes.has(to) &&
         path.points.length >= 2 &&
-        path.points.length <= 513 &&
+        path.points.length <= 1025 &&
         path.spacing > 0 &&
         path.spacing <= 8 &&
         (!label ||
@@ -170,10 +170,19 @@ function* candidates(scene, geometry, kind, movable) {
   if (local.length) yield local;
   const { symbols, edges } = scene.image;
   const template = kind === 'package' ? alignPackage : balanceTree;
-  const moves = template(symbols, edges, geometry).filter((move) =>
-    movable.has(move.symbol),
-  );
-  if (moves.length && !isDeepStrictEqual(local, moves)) yield moves;
+  let previous;
+  for (const grouped of kind === 'package' ? [true, false] : [false]) {
+    const moves = template(symbols, edges, geometry, grouped).filter((move) =>
+      movable.has(move.symbol),
+    );
+    if (
+      moves.length &&
+      !isDeepStrictEqual(local, moves) &&
+      !isDeepStrictEqual(previous, moves)
+    )
+      yield moves;
+    previous = moves;
+  }
 }
 
 export async function improveLayout(spec, allowed, draw) {

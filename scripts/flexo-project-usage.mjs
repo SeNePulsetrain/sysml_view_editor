@@ -43,9 +43,10 @@ function usage(element) {
   }
 }
 
-function collector() {
+function collector(owner, observe) {
   const usages = [];
   function visit(element) {
+    observe?.(owner, element);
     if (element['@type'] !== 'ProjectUsage') return;
     if (usages.length >= sourceLimits.files - 1) invalid();
     const pin = usage(element);
@@ -65,9 +66,9 @@ async function verifyCommit(options, { project, commit }) {
     invalid();
 }
 
-async function readLibrary(options, pin) {
+async function readLibrary(options, pin, observe) {
   await verifyCommit(options, pin);
-  const { visit, usages } = collector();
+  const { visit, usages } = collector(pin.project, observe);
   const { text } = await readCommitSnapshot(
     options,
     pin.project,
@@ -77,7 +78,7 @@ async function readLibrary(options, pin) {
   return { ...pin, documents: [{ name: 'generated.sysml', text }], usages };
 }
 
-async function dependencies(options, data, usages, verified) {
+async function dependencies(options, data, usages, verified, observe) {
   const pinned = new Map([
     [data.project.toLowerCase(), data.commit.toLowerCase()],
   ]);
@@ -104,7 +105,7 @@ async function dependencies(options, data, usages, verified) {
     );
     const library = prior
       ? structuredClone(prior)
-      : await readLibrary(options, pin);
+      : await readLibrary(options, pin, observe);
     bytes += Buffer.byteLength(library.documents[0].text);
     if (bytes > sourceLimits.bytes) invalid();
     enqueue(library.usages);
@@ -119,17 +120,26 @@ async function dependencies(options, data, usages, verified) {
   return result;
 }
 
-export async function checkoutWithLibraries(options, project, branch) {
+export async function checkoutWithLibraries(options, project, branch, observe) {
   if (options.drawings || options.drawing || options.imports) invalid();
   const timeout = AbortSignal.timeout(90_000);
   const signal = options.signal
     ? AbortSignal.any([options.signal, timeout])
     : timeout;
   const settings = { ...options, signal };
-  const { visit, usages } = collector();
+  const { visit, usages } = collector(project, observe);
   const data = await checkout(settings, project, branch, visit);
   if (!usages.length) return data;
-  return { ...data, dependencies: await dependencies(settings, data, usages) };
+  return {
+    ...data,
+    dependencies: await dependencies(
+      settings,
+      data,
+      usages,
+      undefined,
+      observe,
+    ),
+  };
 }
 
 // No mutation or new branch selection: the consumer stays on the base commit.

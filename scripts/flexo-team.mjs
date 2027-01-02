@@ -52,7 +52,7 @@ const uncertain = () =>
 function check(value) {
   if (!value) throw new Error('Invalid team configuration or database.');
 }
-function authenticate(users) {
+export function authenticate(users) {
   check(accounts.Check(users));
   for (const key of ['name', 'digest'])
     check(new Set(users.map((u) => u[key])).size === users.length);

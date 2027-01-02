@@ -24,6 +24,7 @@ export function Properties({
   onValueSource,
   onCreatePart,
   onConnectPorts,
+  onEditConnection,
 }: {
   element?: ModelElement;
   artifactNode?: ArtifactNode;
@@ -40,6 +41,7 @@ export function Properties({
   onValueSource: (origin: SourceLocation) => void;
   onCreatePart: () => void;
   onConnectPorts: () => void;
+  onEditConnection?: () => void;
 }) {
   return (
     <aside className="properties" aria-label="Properties">
@@ -157,6 +159,18 @@ export function Properties({
                 >
                   <SquarePlus aria-hidden="true" />
                   New part in selection
+                </Button>
+              )}
+            {!readOnlyDiagram &&
+              element.kind === 'connectionUsage' &&
+              onEditConnection && (
+                <Button
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={onEditConnection}
+                >
+                  <Cable aria-hidden="true" />
+                  Edit connection
                 </Button>
               )}
             {!readOnlyDiagram && element.kind === 'portUsage' && (

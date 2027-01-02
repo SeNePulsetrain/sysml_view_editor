@@ -3,6 +3,7 @@
 import { get } from 'node:http';
 import Type from 'typebox';
 import { Compile } from 'typebox/compile';
+import { readLocations } from './flexo-library-location.mjs';
 import { readUsageReport } from '../src/lib/workspace/project/usage-report.ts';
 import { LabError, uuid } from './flexo-mcp-gateway.mjs';
 import { serveStdio } from './flexo-mcp.mjs';
@@ -21,6 +22,24 @@ const tools = [
       'Simulate moving one directly used library from its pinned commit to a different commit at base. Compare current and candidate diagnostics and affected projects. No changes are saved.',
     inputSchema: Type.Object(
       { base: uuid, library: uuid, from: uuid, to: uuid },
+      { additionalProperties: false },
+    ),
+  },
+  {
+    name: 'locate_library_element',
+    description:
+      'Find exact element UUID matches in the root and its pinned libraries at base. Returns one shortest revision path per matching project. Multiple matches are ambiguous. Does not resolve names or prove ownership.',
+    inputSchema: Type.Object(
+      { base: uuid, element: uuid },
+      { additionalProperties: false },
+    ),
+  },
+  {
+    name: 'resolve_library_type',
+    description:
+      'Resolve one root PartUsage UUID at base to its explicit imported PartDefinition using the toolkit. Returns the verified declaration UUID and pinned path. Ambiguous or unverified links fail.',
+    inputSchema: Type.Object(
+      { base: uuid, element: uuid },
       { additionalProperties: false },
     ),
   },
@@ -44,7 +63,12 @@ async function fetchReport(ids, port, signal) {
     '/branches/' +
     branch +
     '/usage/' +
-    pins.join('/');
+    (pins.length === 2 || pins[2] === 'typing'
+      ? pins[0] +
+        '/elements/' +
+        pins[1] +
+        (pins[2] === 'typing' ? '/typing' : '')
+      : pins.join('/'));
   const response = await new Promise((resolve, reject) => {
     get(
       {
@@ -76,7 +100,9 @@ async function fetchReport(ids, port, signal) {
     const data = JSON.parse(
       new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)),
     );
-    return readUsageReport(data, ids);
+    return ids.length === 4 || ids.length === 5
+      ? readLocations(data, ids)
+      : readUsageReport(data, ids);
   } finally {
     response.destroy();
   }
@@ -92,14 +118,16 @@ export async function serveUsageMcp(args, input, output, port = 4180) {
     accepts(name, args) {
       if (!schemas.get(name)?.Check(args)) return false;
       return (
-        name === 'inspect_project_usage' ||
+        name !== 'preview_library_change' ||
         (args.library.toLowerCase() !== project.toLowerCase() &&
           args.from.toLowerCase() !== args.to.toLowerCase())
       );
     },
-    async invoke(name, { base, library, from, to }, signal) {
+    async invoke(name, { base, library, from, to, element }, signal) {
       const ids = [project, branch, base];
       if (name === 'preview_library_change') ids.push(library, from, to);
+      if (name === 'locate_library_element') ids.push(element);
+      if (name === 'resolve_library_type') ids.push(element, 'typing');
       try {
         return await fetchReport(ids, port, signal);
       } catch {

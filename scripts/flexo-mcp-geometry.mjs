@@ -18,7 +18,12 @@ export function measureEdges(pane) {
     const matrix = path?.getScreenCTM();
     if (!matrix) continue;
     const length = path.getTotalLength();
-    const intervals = Math.min(512, Math.max(1, Math.ceil(length / 4)));
+    // Long branches in wide packages still need samples at most eight
+    // diagram units apart for the automatic review.
+    const intervals = Math.min(
+      1024,
+      Math.max(1, Math.min(512, Math.ceil(length / 4)), Math.ceil(length / 8)),
+    );
     const points = [];
     for (let i = 0; i <= intervals; i++) {
       const point = path.getPointAtLength((length * i) / intervals);

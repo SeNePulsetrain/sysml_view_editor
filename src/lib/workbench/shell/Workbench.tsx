@@ -32,6 +32,7 @@ import { SourceEditor } from '../source/SourceEditor';
 import type { PortPair } from '../diagrams/PortCanvas';
 import { Diagram } from '../diagrams/Diagram';
 import { Relationships } from '../properties/Relationships';
+import { connectionForEdit } from '$lib/workspace/editing/connection-edit';
 import { Properties } from '../properties/Properties';
 import { diagramRelationshipSelection } from '../properties/diagram-selection';
 import { Issues } from '../issues/Issues';
@@ -844,6 +845,12 @@ export function Workbench({
     }
     if (command.kind === 'createPart' || command.kind === 'connectPorts')
       setSelected(command.owner + '::' + command.name);
+    if (command.kind === 'editConnection')
+      setSelected(
+        command.change === 'remove'
+          ? command.owner
+          : command.owner + '::' + command.name,
+      );
     await refreshView(
       session,
       command.kind === 'createView'
@@ -1564,6 +1571,13 @@ export function Workbench({
                   onValueSource={showRecordedSource}
                   onCreatePart={newPart}
                   onConnectPorts={newConnection}
+                  onEditConnection={
+                    state.model &&
+                    element?.kind === 'connectionUsage' &&
+                    connectionForEdit(state.model, state.view, element.id)
+                      ? () => setDialog('editConnection')
+                      : undefined
+                  }
                 />
               }
               relationships={

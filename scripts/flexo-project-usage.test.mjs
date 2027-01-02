@@ -19,7 +19,8 @@ function usage(n) {
   };
 }
 
-function fixture(t, graph, metadata) {
+function fixture(t, graph, metadata, advance = false) {
+  let reads = 0;
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const path = url.pathname;
@@ -29,7 +30,7 @@ function fixture(t, graph, metadata) {
         ...ref(2),
         '@type': 'Branch',
         owningProject: ref(1),
-        head: ref(3),
+        head: ref(advance && reads++ ? 20 : 3),
       });
     for (const [key, items] of Object.entries(graph)) {
       const n = Number(key);
@@ -57,6 +58,77 @@ function fixture(t, graph, metadata) {
   });
   return calls;
 }
+
+const location = async (target) => {
+  const { locateElement } = await import('./flexo-library-location.mjs');
+  return locateElement(config, [
+    root.project,
+    root.branch,
+    root.commit,
+    target,
+  ]);
+};
+
+test('element locations keep ambiguous UUIDs and one shortest path per pinned revision', async (t) => {
+  const target = id(401);
+  const match = { '@type': 'PartDefinition', ...ref(401) };
+  const calls = fixture(t, {
+    1: [usage(6), usage(4)],
+    4: [usage(8), match],
+    6: [usage(8)],
+    8: [match],
+  });
+  const result = await location(target);
+  const first = { project: root.project, commit: root.commit };
+  assert.deepEqual(result, {
+    root: first,
+    element: target,
+    checked: 4,
+    paths: [
+      [first, pin(4)],
+      [first, pin(4), pin(8)],
+    ],
+  });
+  assert.equal(
+    calls.filter(({ path }) => path.endsWith('/branches/' + root.branch))
+      .length,
+    2,
+  );
+  assert.equal(
+    calls.filter(
+      ({ path }) => path.endsWith('/elements') && path.includes(id(8)),
+    ).length,
+    2,
+  );
+});
+
+test('missing UUIDs, root matches and direct shortcuts are distinguished', async (t) => {
+  fixture(t, {
+    1: [usage(4), usage(8)],
+    4: [usage(8)],
+    8: [{ '@type': 'PartUsage', ...ref(201) }],
+  });
+  const first = { project: root.project, commit: root.commit };
+  assert.deepEqual((await location(id(201))).paths, [[first, pin(8)]]);
+  assert.deepEqual((await location(id(100))).paths[0], [first]);
+  assert.deepEqual((await location(id(999))).paths, []);
+});
+
+test('no partial locations on denied, cyclic or inconsistent snapshots', async (t) => {
+  for (const graph of [
+    { 1: [usage(4)], 4: null },
+    { 1: [usage(4)], 4: [{ ...usage(1), usedCommit: ref(3) }] },
+    {
+      1: [usage(4), usage(6)],
+      4: [{ ...usage(6), usedCommit: ref(9) }],
+      6: [],
+    },
+  ]) {
+    fixture(t, graph);
+    await assert.rejects(location(id(100)));
+    t.mock.restoreAll();
+  }
+});
 
 test('reads only exact library revisions once across a diamond, retaining the original edges', async (t) => {
   const { usedCommit, ...other } = usage(6);
@@ -159,4 +231,9 @@ test('the drawing gateway never follows external links', async () => {
       createFlexoServer({ ...config, ...extra }),
       /read-only/,
     );
+});
+
+test('a head change during a location lookup invalidates even a root hit', async (t) => {
+  fixture(t, { 1: [usage(4)], 4: [] }, {}, true);
+  await assert.rejects(location(id(100)), /Unverified/);
 });
