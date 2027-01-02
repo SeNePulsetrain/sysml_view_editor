@@ -165,7 +165,35 @@
 .flexo-library-result details strong {
   text-transform: capitalize;
 }
+.flexo-library-update,
+.flexo-library-reload {
+  margin-top: 16px;
+  scroll-margin-block: 20px;
+}
+.flexo-library-update p,
+.flexo-library-reload p {
+  margin: 6px 0 12px;
+}
+.flexo-library-update dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 12px;
+}
+.flexo-library-update dt {
+  color: var(--sysml-muted);
+}
+.flexo-library-update .dialog-actions {
+  margin-top: 16px;
+}
+.flexo-library-reload [role='alert'] {
+  color: var(--sysml-error);
+}
 @media (max-width: 540px) {
+  .flexo-library-update .dialog-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
   .flexo-library-change form {
     grid-template-columns: minmax(0, 1fr);
   }

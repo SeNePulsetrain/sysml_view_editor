@@ -9,6 +9,7 @@ import { branchVersion, uuid } from './flexo-drawing.mjs';
 import { listProjects, readCommitInfo, readCommit } from './flexo-reader.mjs';
 import { checkoutWithLibraries } from './flexo-project-usage.mjs';
 import { inspectUsage } from './inspect-flexo-usage.mjs';
+import { verifyUpdate } from './check-flexo-library-update.mjs';
 import { createFlexoServer } from './serve-flexo.mjs';
 
 const config = {
@@ -245,7 +246,7 @@ async function racePins({ consumer, library, preview, bind, first, extended }) {
   return { second, selected: pins[won] };
 }
 
-async function exercise(race) {
+async function exercise(race, update) {
   // listProjects performs the reader's credential and loopback checks before any writes.
   assert.ok(config.endpoint);
   const existing = new Set(
@@ -360,28 +361,50 @@ async function exercise(race) {
   console.log(
     'PASS compatible upgrade and compensating commit with one usage ID and unchanged consumer elements',
   );
+  if (update)
+    await verifyUpdate(
+      config,
+      consumer,
+      {
+        project,
+        branch,
+        base: restored,
+        library: library.project,
+        from: original,
+        to: extended,
+      },
+      broken,
+      id,
+    );
 }
 
 if (import.meta.main) {
   if (
     (process.argv.length !== 3 &&
-      !(process.argv.length === 4 && process.argv[3] === '--race')) ||
+      !(
+        [4, 5].includes(process.argv.length) &&
+        process.argv[3] === '--race' &&
+        (process.argv.length === 4 || process.argv[4] === '--review-update')
+      )) ||
     process.argv[2] !== '--create-synthetic-projects'
   ) {
     console.error(
-      'Requires a disposable Flexo stack, FLEXO_URL, FLEXO_TOKEN and --create-synthetic-projects [--race].',
+      'Requires a disposable Flexo stack, FLEXO_URL, FLEXO_TOKEN and --create-synthetic-projects [--race [--review-update]].',
     );
     process.exitCode = 1;
   } else {
     try {
-      await exercise(process.argv[3] === '--race');
+      await exercise(
+        process.argv[3] === '--race',
+        process.argv[4] === '--review-update',
+      );
     } catch (error) {
       const location = error?.stack?.match(
-        /check-flexo-libraries\.mjs:(\d+):/,
+        /(check-flexo-libr[\w-]+\.mjs:\d+):/,
       )?.[1];
       console.error(
         'Library verification failed' +
-          (location ? ' at line ' + location : '') +
+          (location ? ' at ' + location : '') +
           '. Check the isolated stack and engine build.',
       );
       process.exitCode = 1;

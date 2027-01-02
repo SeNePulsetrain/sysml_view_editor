@@ -6,6 +6,9 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Revoke a library review when the user explicitly cancels it. Keep the candidate and original documents independent during comparison.
+- Read unchanged library snapshots once per comparison and recheck permissions on the next request.
+- Review a direct library update on an explicitly enabled test branch, commit the binding conditionally and verify the result before reloading.
 - Open pinned project libraries in the read-only Flexo launcher or import a named offline source graph. Check a simulated version change against the complete source set.
 - Group MCP history by declaration, check intervening identities before transferring edits, locate uses of a local part type and preview independent edits together. Accept an integer adjustment only when the expected current value matches.
 - Prefer shorter moves into available gaps when resolving overlap. Check the entire recorded layout sequence before opening or appending revisions. Retry temporary Windows checkpoint file locks locally without repeating a server write.

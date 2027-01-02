@@ -1,5 +1,11 @@
 import type { Page, Route } from '@playwright/test';
-import { test, expect, waitForLauncher, downloadProject } from './support';
+import {
+  test,
+  expect,
+  waitForLauncher,
+  downloadProject,
+  fillSource,
+} from './support';
 
 const id = (n: number) =>
   'aaaa0000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
@@ -62,13 +68,22 @@ function comparison(extra = false) {
   };
 }
 
+type Updates = {
+  dark?: boolean;
+  review: (route: Route) => Promise<void>;
+  cancel?: (route: Route) => Promise<void>;
+  confirm?: (route: Route) => Promise<void>;
+};
+
 // Simulate only gateway responses. Opening and downloading use the real editor.
 async function open(
   page: Page,
   respond: (route: Route) => Promise<void>,
   extra: 'direct' | 'indirect' | undefined = undefined,
+  updates?: Updates,
 ) {
   const paths: string[] = [];
+  const posts: { path: string; body: unknown }[] = [];
   await page.route('**/app', async (route) => {
     const response = await route.fetch();
     await route.fulfill({
@@ -95,9 +110,22 @@ async function open(
   };
   await page.route('**/flexo-api/**', async (route) => {
     const request = route.request();
-    expect(request.method()).toBe('GET');
     expect(request.headers()['x-flexo-client']).toBe('editor');
     const path = new URL(request.url()).pathname;
+    if (updates && request.method() === 'POST') {
+      expect(request.headers()['content-type']).toContain('application/json');
+      expect(request.headers().authorization).toBeUndefined();
+      posts.push({ path, body: request.postDataJSON() });
+      if (path === reviewPath) return updates.review(route);
+      if (path === cancelPath)
+        return updates.cancel
+          ? updates.cancel(route)
+          : route.fulfill({ json: { cancelled: true } });
+      expect(path).toBe(confirmPath);
+      expect(updates.confirm).toBeDefined();
+      return updates.confirm!(route);
+    }
+    expect(request.method()).toBe('GET');
     if (path === projects)
       return route.fulfill({ json: [{ id: project, name: 'Drawing' }] });
     if (path === branches)
@@ -117,6 +145,7 @@ async function open(
           pages: 1,
           text: source,
           dependencies,
+          ...(updates ? { canRepin: true } : {}),
         },
       });
     if (path === branches + '/' + id(4) + '/snapshot')
@@ -136,6 +165,14 @@ async function open(
   });
   await page.goto('/app');
   await waitForLauncher(page);
+  if (updates?.dark) {
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: 'Appearance' })
+      .getByLabel('Theme', { exact: true })
+      .selectOption('dark');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+  }
   const opener = page.getByRole('button', { name: 'Open from Flexo' });
   await opener.click();
   const picker = page.getByRole('dialog', { name: 'Open from Flexo' });
@@ -149,7 +186,7 @@ async function open(
   await toggle.focus();
   await page.keyboard.press('Enter');
   const input = picker.getByRole('textbox', { name: 'Candidate commit UUID' });
-  return { picker, input, opener, branchField, paths };
+  return { picker, input, opener, branchField, paths, posts };
 }
 
 test('simulate a different direct library commit by keyboard and open only the original files', async ({
@@ -291,3 +328,399 @@ test('never target indirect pins or keep pending previews after editing, changin
   await third.fulfill({ json: comparison() });
   await expect(opener).toBeFocused();
 });
+const reviewPath = '/flexo-api/library/review';
+const confirmPath = '/flexo-api/library/confirm';
+const cancelPath = '/flexo-api/library/cancel';
+const change = {
+  project,
+  branch,
+  base: commit,
+  library: library.project,
+  from: library.commit,
+  to: candidate,
+};
+const ticket = id(40);
+const receipt = { ...change, usage: id(41), commit: id(42) };
+const reviewCall = { path: reviewPath, body: change };
+const confirmCall = { path: confirmPath, body: { ...change, ticket } };
+const cancelCall = { path: cancelPath, body: { ...change, ticket } };
+function cleanReport() {
+  const report = comparison();
+  report.candidate = {
+    ...report.current,
+    revisions: report.candidate.revisions,
+  };
+  return report;
+}
+const approved = { ticket, usage: receipt.usage, report: cleanReport() };
+const approve = (route: Route) => route.fulfill({ json: approved });
+
+async function simulate(page: Page, updates?: Updates, report = cleanReport()) {
+  const controls = await open(
+    page,
+    (route) => route.fulfill({ json: report }),
+    undefined,
+    updates,
+  );
+  const { input, picker } = controls;
+  await input.fill(candidate);
+  await input.press('Enter');
+  await expect(
+    picker.getByRole('region', { name: 'Library comparison' }),
+  ).toBeVisible();
+  const button = (name: string) =>
+    picker.getByRole('button', { name, exact: true });
+  return {
+    ...controls,
+    button,
+    review: button('Review library update'),
+    confirm: button('Confirm library update'),
+  };
+}
+
+for (const width of [1440, 390]) {
+  test(
+    'review and explicitly confirm one library update at ' + width + 'px',
+    async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const { picker, review, confirm, posts, button } = await simulate(page, {
+        dark: width === 390,
+        review: approve,
+        confirm: (route) => route.fulfill({ json: receipt }),
+      });
+      await expect(confirm).toHaveCount(0);
+      expect(posts).toEqual([]);
+      await review.click();
+      await expect(confirm).toBeEnabled();
+      await expect(picker).toContainText('creates a commit');
+      await expect(picker).toContainText(candidate);
+      await expect(picker).toContainText(library.commit);
+      expect(posts).toEqual([reviewCall]);
+      expect(
+        await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      await expect(confirm).toBeInViewport({ ratio: 1 });
+      await testInfo.attach('Library confirmation', {
+        body: await page.screenshot({
+          path: testInfo.outputPath('library-review.png'),
+        }),
+        contentType: 'image/png',
+      });
+      await confirm.click();
+      await expect(button('Reload branch')).toBeVisible();
+      await expect(picker).toContainText(receipt.commit);
+      await expect(
+        picker.getByRole('region', { name: 'Library comparison' }),
+      ).toHaveCount(0);
+      await expect(button('Open local copy')).toBeDisabled();
+      expect(posts).toEqual([reviewCall, confirmCall]);
+      await button('Reload branch').click();
+      await expect(button('Open local copy')).toBeEnabled();
+      await expect(confirm).toHaveCount(0);
+      expect(posts).toEqual([reviewCall, confirmCall]);
+    },
+  );
+}
+
+test('library updates are hidden without a capability even with two clean analyses', async ({
+  page,
+}) => {
+  const { review, confirm } = await simulate(page);
+  await expect(review).toHaveCount(0);
+  await expect(confirm).toHaveCount(0);
+});
+
+for (const failing of ['current', 'candidate'] as const) {
+  test(
+    'library updates require clean ' + failing + ' analysis',
+    async ({ page }) => {
+      const report = cleanReport();
+      report[failing] = {
+        ...report[failing],
+        clean: false,
+        warnings: 1,
+        diagnostics: 1,
+      };
+      const { review, posts } = await simulate(
+        page,
+        { review: approve },
+        report,
+      );
+      await expect(review).toHaveCount(0);
+      expect(posts).toEqual([]);
+    },
+  );
+}
+
+test('discard library tickets on cancellation, edits or branch changes', async ({
+  page,
+}) => {
+  const { review, confirm, button, input, branchField, posts } = await simulate(
+    page,
+    { review: approve },
+  );
+  await review.click();
+  await expect(confirm).toBeVisible();
+  await button('Cancel review').click();
+  await expect(input).toBeFocused();
+  await expect(confirm).toHaveCount(0);
+  await expect(review).toHaveCount(0);
+  await input.press('Enter');
+  await review.click();
+  await expect(confirm).toBeVisible();
+  await input.fill(id(22));
+  await expect(confirm).toHaveCount(0);
+  await input.fill(candidate);
+  await input.press('Enter');
+  await review.click();
+  await expect(confirm).toBeVisible();
+  await branchField.selectOption(id(4));
+  await expect(confirm).toHaveCount(0);
+  expect(posts).toEqual([reviewCall, cancelCall, reviewCall, reviewCall]);
+});
+
+test('reject a verified but different report even if both analyses stay clean', async ({
+  page,
+}) => {
+  const report = cleanReport();
+  report.preview.files = [];
+  const { picker, review, confirm, posts, button } = await simulate(page, {
+    review: (route) => route.fulfill({ json: { ...approved, report } }),
+  });
+  await review.click();
+  await expect(picker.getByRole('alert')).toContainText('Could not verify');
+  await expect(confirm).toHaveCount(0);
+  await expect(button('Open local copy')).toBeDisabled();
+  expect(posts).toEqual([reviewCall]);
+});
+
+for (const failure of [
+  { status: 409, text: 'out of date' },
+  { status: 422, text: 'rejected' },
+  { status: 502, text: 'unknown' },
+  { status: 200, text: 'unknown' },
+  { status: 0, text: 'unknown' },
+]) {
+  test(
+    'require a fresh snapshot after library confirmation outcome ' +
+      failure.status,
+    async ({ page }) => {
+      const { review, confirm, picker, posts, button } = await simulate(page, {
+        review: approve,
+        confirm: (route) =>
+          failure.status
+            ? route.fulfill({
+                status: failure.status,
+                json:
+                  failure.status === 200
+                    ? { ...receipt, usage: id(45) }
+                    : { error: 'raw private error' },
+              })
+            : route.abort('connectionreset'),
+      });
+      await review.click();
+      await confirm.click();
+      await expect(picker.getByRole('alert')).toContainText(failure.text);
+      if (failure.text === 'unknown')
+        await expect(picker.getByRole('alert')).toContainText(
+          'Do not retry. Check the Flexo branch history and reload the branch.',
+        );
+      await expect(picker).not.toContainText('raw private error');
+      await expect(confirm).toHaveCount(0);
+      await expect(button('Open local copy')).toBeDisabled();
+      await expect(button('Reload branch')).toBeEnabled();
+      expect(posts).toEqual([reviewCall, confirmCall]);
+    },
+  );
+}
+
+test('discard late library review when the candidate changes', async ({
+  page,
+}) => {
+  const held: Route[] = [];
+  const { input, review, confirm, button, posts } = await simulate(page, {
+    review: async (route) => {
+      held.push(route);
+    },
+  });
+  await review.click();
+  await expect(button('Cancel review')).toBeVisible();
+  await expect.poll(() => held.length).toBe(1);
+  await input.fill(id(60));
+  await held[0]!.fulfill({ json: approved });
+  await expect(confirm).toHaveCount(0);
+  await expect(review).toHaveCount(0);
+  await expect(input).toHaveValue(id(60));
+  expect(posts).toEqual([reviewCall]);
+});
+
+test('expire a library review after five minutes without submitting it', async ({
+  page,
+}) => {
+  await page.clock.install();
+  const { review, confirm, button, posts } = await simulate(page, {
+    review: approve,
+  });
+  await review.click();
+  await expect(confirm).toBeEnabled();
+  await page.clock.fastForward(300_001);
+  await expect(button('Reload branch')).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  expect(posts).toEqual([reviewCall]);
+});
+
+test('keep the branch and dialog stable while a confirmed library update is in flight', async ({
+  page,
+}) => {
+  const held: Route[] = [];
+  const { picker, review, confirm, button, input, branchField, posts } =
+    await simulate(page, {
+      review: approve,
+      confirm: async (route) => {
+        held.push(route);
+      },
+    });
+  await review.click();
+  await confirm.click();
+  await expect.poll(() => held.length).toBe(1);
+  try {
+    await expect(input).toBeDisabled();
+    await expect(branchField).toBeDisabled();
+    await expect(confirm).toBeDisabled();
+    await expect(button('Cancel review')).toBeDisabled();
+    await expect(button('Open local copy')).toBeDisabled();
+    await expect(button('Cancel')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeVisible();
+  } finally {
+    await held[0]!.fulfill({ json: receipt });
+  }
+  await expect(button('Reload branch')).toBeFocused();
+  expect(posts).toEqual([reviewCall, confirmCall]);
+});
+
+test('a library commit keeps the open project and its draft on the original pin', async ({
+  page,
+}) => {
+  const { picker, opener, input, posts } = await open(
+    page,
+    (route) => route.fulfill({ json: cleanReport() }),
+    undefined,
+    { review: approve, confirm: (route) => route.fulfill({ json: receipt }) },
+  );
+  const action = (name: string) =>
+    page.getByRole('button', { name, exact: true });
+  await action('Open local copy').click();
+  const editor = page.getByRole('textbox', {
+    name: 'SysML source',
+    exact: true,
+  });
+  await expect(editor).toHaveSource(source);
+  const original = (await downloadProject(page)).bundle;
+  const draft = source + '\n// retained local draft';
+  await fillSource(editor, draft);
+  await expect(page.getByRole('banner')).toContainText('modified');
+  await action('Projects').click();
+  await waitForLauncher(page);
+  await opener.click();
+  await picker.getByLabel('Project', { exact: true }).selectOption(project);
+  await picker.getByLabel('Branch', { exact: true }).selectOption(branch);
+  await picker.getByText('1 pinned library', { exact: true }).click();
+  await input.fill(candidate);
+  await input.press('Enter');
+  await action('Review library update').click();
+  await action('Confirm library update').click();
+  await expect(action('Reload branch')).toBeVisible();
+  await action('Cancel').click();
+  await action('Resume project').click();
+  await expect(editor).toHaveSource(draft);
+  const saved = (await downloadProject(page)).bundle;
+  expect(saved).toEqual({
+    ...original,
+    drafts: original.drafts.map((file) =>
+      file.name === 'generated.sysml' ? { ...file, text: draft } : file,
+    ),
+  });
+  expect(posts).toEqual([reviewCall, confirmCall]);
+});
+
+test('keep a clean simulation read-only when another library pin would also change', async ({
+  page,
+}) => {
+  const report = comparison(true);
+  report.candidate = {
+    ...report.current,
+    revisions: report.candidate.revisions.map((pin) =>
+      pin.project === other.project ? { ...pin, commit: id(76) } : pin,
+    ),
+  };
+  // The indirect commit can change even when its generated text is identical.
+  const { picker, input, posts } = await open(
+    page,
+    (route) => route.fulfill({ json: report }),
+    'indirect',
+    { review: approve },
+  );
+  await input.fill(candidate);
+  await input.press('Enter');
+  await expect(picker).toContainText(
+    'This candidate also changes other library pins.',
+  );
+  await expect(
+    picker.getByRole('button', { name: 'Review library update' }),
+  ).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test('cancel a pending review locally without posting a ticket', async ({
+  page,
+}) => {
+  const held: Route[] = [];
+  const { review, confirm, button, input, posts } = await simulate(page, {
+    review: async (route) => {
+      held.push(route);
+    },
+  });
+  await review.click();
+  await expect.poll(() => held.length).toBe(1);
+  await button('Cancel review').click();
+  await held[0]!.fulfill({ json: approved });
+  await expect(input).toBeFocused();
+  await expect(confirm).toHaveCount(0);
+  expect(posts).toEqual([reviewCall]);
+});
+for (const status of [409, 200, 0]) {
+  test(
+    'drop the local review immediately when a cancellation cannot be verified ' +
+      status,
+    async ({ page }) => {
+      const held: Route[] = [];
+      const { review, confirm, button, picker, posts } = await simulate(page, {
+        review: approve,
+        cancel: async (route) => {
+          held.push(route);
+        },
+      });
+      await review.click();
+      await expect(confirm).toBeVisible();
+      await button('Cancel review').click();
+      await expect.poll(() => held.length).toBe(1);
+      try {
+        await expect(confirm).toHaveCount(0);
+        await expect(button('Cancel review')).toHaveCount(0);
+        await expect(button('Compare commits')).toBeDisabled();
+        await expect(picker).toContainText('Cancelling review');
+      } finally {
+        if (status)
+          await held[0]!.fulfill({ status, json: { cancelled: false } });
+        else await held[0]!.abort('connectionreset');
+      }
+      await expect(picker.getByRole('alert')).toContainText(
+        'Review closed locally.',
+      );
+      await expect(button('Reload branch')).toBeFocused();
+      await expect(button('Open local copy')).toBeDisabled();
+      expect(posts).toEqual([reviewCall, cancelCall]);
+    },
+  );
+}

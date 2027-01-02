@@ -19,6 +19,8 @@ import {
 } from './flexo-reader.mjs';
 
 import { checkoutWithLibraries } from './flexo-project-usage.mjs';
+import { preparePin } from './flexo-pin-commit.mjs';
+import { pinReviews, validatePinTarget } from './flexo-pin-review.mjs';
 import { usageInspector, usageRoute } from './flexo-usage-route.mjs';
 
 const host = '127.0.0.1';
@@ -284,9 +286,50 @@ async function serveProjects(res, config, options) {
   return send(res, 200, projects);
 }
 
-async function serveApi(req, res, config, inspect) {
+async function servePinRequest(req, res, config, updates, inspect) {
+  const { project, branch } = config.pinTarget;
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  if (req.method === 'POST') {
+    const action = /^\/flexo-api\/library\/(review|confirm|cancel)$/.exec(
+      req.url,
+    )?.[1];
+    if (!action) return res.writeHead(405, { Allow: 'GET' }).end();
+    if (
+      req.headers.origin !== 'http://' + req.headers.host ||
+      req.headers['content-type'] !== 'application/json'
+    )
+      return res.writeHead(403).end();
+    const body = await posted(req).catch(() => null);
+    return send(res, 200, await updates(action, body, controller.signal));
+  }
+  const root = '/flexo-api/projects';
+  const branches = root + '/' + project + '/branches';
+  if (req.url === root) return send(res, 200, [{ id: project, name: project }]);
+  if (req.url === branches)
+    return send(res, 200, [{ id: branch, name: branch }]);
+  if (req.url === branches + '/' + branch + '/snapshot') {
+    const data = await openSnapshot(
+      { ...config, signal: controller.signal },
+      project,
+      branch,
+    );
+    return send(
+      res,
+      200,
+      data.dependencies ? { ...data, canRepin: true } : data,
+    );
+  }
+  const route = usageRoute(req.url);
+  if (route && route[0] === project && route[1] === branch)
+    return send(res, 200, await inspect(route, controller.signal));
+  return res.writeHead(404).end();
+}
+
+async function serveApi(req, res, config, inspect, updates) {
   if (req.headers['x-flexo-client'] !== 'editor')
     return res.writeHead(403).end();
+  if (updates) return servePinRequest(req, res, config, updates, inspect);
   const layout = config.viewDirectory && layoutRoute(req.url);
   if (layout) return serveLayout(req, res, config, layout);
   if (req.method === 'POST') return serveDrawingPost(req, res, config);
@@ -374,10 +417,23 @@ export async function createFlexoServer(config, directory = build) {
     config.projectUsage &&
     (config.drawing || config.drawings || config.imports)
   )
-    throw new Error('ProjectUsage requires the read-only gateway.');
+    throw new Error(
+      'Use the read-only library launcher separately from drawing or import sessions.',
+    );
   if (!config.token)
     throw new Error('Set FLEXO_TOKEN before starting the local gateway.');
+  const pinTarget = validatePinTarget(config);
+  if (pinTarget) config = { ...config, pinTarget };
   const inspect = config.projectUsage && usageInspector(config);
+  const updates =
+    pinTarget &&
+    pinReviews(pinTarget, {
+      inspect,
+      prepare(ids, signal) {
+        const { token, endpoint, size } = config;
+        return preparePin({ token, endpoint, size, signal }, ids);
+      },
+    });
   const serveAsset = await assets(directory, config.imports === true);
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -396,7 +452,7 @@ export async function createFlexoServer(config, directory = build) {
       req.method !== 'GET' &&
       !(
         req.method === 'POST' &&
-        (config.drawing || config.drawings) &&
+        (updates || config.drawing || config.drawings) &&
         req.url.startsWith('/flexo-api/')
       )
     )
@@ -408,7 +464,7 @@ export async function createFlexoServer(config, directory = build) {
           req.headers['sec-fetch-site'] !== 'same-origin'
         )
           return res.writeHead(403).end();
-        await serveApi(req, res, config, inspect);
+        await serveApi(req, res, config, inspect, updates);
       } else await serveAsset(req.url.split('?')[0], req, res);
     } catch (error) {
       if (res.destroyed) return;

@@ -63,7 +63,7 @@ node scripts/flexo-usage-mcp.mjs PROJECT BRANCH
 - `inspect_project_usage` takes the expected consumer commit as `base`.
 - `preview_library_change` takes `base`, the direct library project UUID as `library`, its pinned commit as `from` and the candidate commit as `to`.
 
-The two tools return IDs, counts and generated file changes. They cannot save a change or request source text. The launcher can check two different reports concurrently, each in a separate worker with a two-minute budget. Identical concurrent requests share the running check. Cancelling one client leaves the others connected. Completed reports are never cached. It rechecks the consuming branch before returning a report. A changed head invalidates the result. No library branch is consulted.
+The two tools return IDs, counts and generated file changes. They cannot save a change or request source text. The launcher can check two different reports concurrently, each in a separate worker with a two-minute budget. Identical concurrent requests share the running check. Cancelling one client leaves the others connected. During a single comparison each unchanged project and commit pair is read once. Completed reports are never cached. Every new check revalidates access to the pinned revisions. It rechecks the consuming branch before returning a report. A changed head invalidates the result. No library branch is consulted.
 
 After `npm run build`, these read-only commands report revision IDs and diagnostic counts. A candidate also reports dependent projects and changed filenames. The offline command reads standard input without contacting the gateway. The others require the read-only process settings `FLEXO_TOKEN` and optionally `FLEXO_URL` and contact Flexo directly from Node.
 
@@ -76,3 +76,26 @@ node scripts/inspect-flexo-usage.mjs PROJECT BRANCH HEAD LIBRARY OLD_COMMIT CAND
 Replace the uppercase arguments with UUIDs. The last command requires a direct binding to the stated old commit. It simulates changing that binding at the same consumer commit and checks both source sets with the pinned toolkit. Exit code 0 means no toolkit diagnostics, 2 means diagnostics including warnings, and 1 means the check could not complete. A clean check is limited to that snapshot and that tool. A later write needs a fresh review against the current branch.
 
 Run `node --test scripts/inspect-flexo-usage.integration.mjs` after building to exercise the real toolkit with a simulated API. For a live test use only an isolated disposable server with a short-lived test token, explicit loopback `FLEXO_URL` and Chromium installed. `node scripts/check-flexo-libraries.mjs --create-synthetic-projects` creates two new projects, tests name resolution in the browser, checks a broken upgrade and switches the binding forward and back in separate commits. It replaces only the newly created test library and leaves both test projects on the server. Never use a full text replacement to preserve project bindings. Text omits the metadata, so a replacement can remove those links. Add `--race` to test competing upgrades on a stack that advertises conditional branch commits.
+
+## Review and change a direct binding on a disposable branch
+
+The standard launcher and the library MCP tools remain read-only. To evaluate one real update, first deploy the conditional Flexo API with atomic Layer 1 writes in an isolated test environment. Verify that concurrent requests with the same branch tag produce a single successor. The API must advertise `Flexo-Branch-Precondition: if-match` and return a strong branch ETag. The header alone cannot establish that the backing service enforces the condition. Never use this mode against an unverified stack.
+
+After a build, supply a short-lived `FLEXO_TOKEN` to the process and set `FLEXO_URL` to the loopback API root with an explicit port. Start the dedicated launcher with lowercase UUIDs for one consuming project and branch.
+
+```sh
+node scripts/serve-flexo-library.mjs --allow-library-update PROJECT BRANCH
+```
+
+Open `http://127.0.0.1:4182/app` on a trusted single-user machine. Set `FLEXO_PORT` to change this port. Keep the token out of the browser and stop the process after use. This is a local tool. Other local processes with access to the gateway could also request and confirm a review.
+
+1. Select **Open from Flexo**, choose the configured project and branch, expand the pinned libraries and enter a different commit for a direct library.
+2. Select **Compare commits**. If both analyses are clean, select **Review library update**. Check the consumer, library and old and new revisions. No commit has been sent yet.
+3. **Confirm library update** creates a real commit. The gateway rechecks the proposal, then sends one incremental JSON change under the reviewed branch tag. It verifies the new branch head, predecessor and unique receipt marker, unchanged notation and the complete element set. Save the new commit ID and select **Reload branch**.
+4. To reverse the update, compare the previous library commit against the refreshed branch, review and confirm again. This appends another commit and retains the intervening history.
+
+Only an existing, unambiguous `ProjectUsage` in the canonical `usedProject` and `usedCommit` form is writable. Additional attributes, changes in other library revisions and diagnostics on either side prevent the update. The gateway must receive confirmation within five minutes of issuing a ticket for that exact selection. An accepted confirmation may finish checking and writing later. **Cancel review** revokes a received ticket on the gateway. Closing the dialog, losing the cancellation response or changing the selection only guarantees local dismissal. Unused tickets expire. Confirming consumes all pending approvals on this branch. Reload and review after a conflict. After a lost reply check the Flexo history before any further action. The gateway stops issuing approvals when it cannot verify a sent commit. It never automatically repeats a write.
+
+A clean toolkit analysis checks the assembled snapshots locally. It cannot establish full cross-project validation at the server. Keep the original JSON. A full text replacement loses binding metadata on older servers. The companion API change rejects that replacement on a bound branch.
+
+Run `node scripts/check-flexo-libraries.mjs --create-synthetic-projects --race --review-update` only on a disposable conditional stack. It creates new test projects and checks a rejected candidate, ticket revocation, explicit browser confirmation, replay rejection and one compensating commit from competing confirmations.

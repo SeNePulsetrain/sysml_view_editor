@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { createFlexoServer } from './serve-flexo.mjs';
-import { checkoutWithLibraries, previewUsage } from './flexo-project-usage.mjs';
+import {
+  checkoutWithLibraries,
+  previewUsage,
+  readUsageSources,
+} from './flexo-project-usage.mjs';
 import { inspectSources, inspectUsage } from './inspect-flexo-usage.mjs';
 
 const id = (n) => '10000000-0000-4000-8000-' + String(n).padStart(12, '0');
@@ -94,7 +98,7 @@ const inputs = [
   to.commit,
 ];
 
-function install(t, advanced = false) {
+function install(t, advanced = false, extra = []) {
   const paths = [];
   let reads = 0;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -107,8 +111,10 @@ function install(t, advanced = false) {
         head: { '@id': advanced && reads++ > 0 ? id(17) : root.commit },
         owningProject: { '@id': root.project },
       });
-    for (const pin of [root, from, to]) {
+    for (const pin of [root, from, to, ...extra]) {
       const base = '/projects/' + pin.project + '/commits/' + pin.commit;
+      if (path === base && pin.denied)
+        return new Response('denied', { status: 403 });
       if (path === base)
         return Response.json({
           '@id': pin.commit,
@@ -118,7 +124,13 @@ function install(t, advanced = false) {
       if (path !== base + '/elements') continue;
       if (init.headers.Accept === 'text/plain')
         return new Response(
-          pin === root ? drawing : pin === from ? shapes : changed,
+          pin === root
+            ? drawing
+            : pin === from
+              ? shapes
+              : pin === to
+                ? changed
+                : pin.text,
         );
       const elements = [{ '@id': id(7), '@type': 'Package' }];
       if (pin === root)
@@ -128,6 +140,15 @@ function install(t, advanced = false) {
           usedProject: { '@id': from.project },
           usedProjectCommit: { '@id': from.commit },
         });
+      if (pin === root)
+        extra.forEach(({ project, commit }, i) =>
+          elements.push({
+            '@id': id(100 + i),
+            '@type': 'ProjectUsage',
+            usedProject: { '@id': project },
+            usedCommit: { '@id': commit },
+          }),
+        );
       return Response.json(elements);
     }
     return new Response(null, { status: 404 });
@@ -223,4 +244,47 @@ test('real toolkit checks separate named sources including imports and diagnosti
   });
   graph.projects.pop();
   await assert.rejects(inspectSources(graph));
+});
+
+test('each exact snapshot is fetched once inside a comparison and reauthorized on the next request', async (t) => {
+  const others = Array.from({ length: 18 }, (_, i) => ({
+    project: id(20 + i),
+    commit: id(50 + i),
+    text: 'package Extra' + i + ' {}',
+  }));
+  const paths = install(t, false, others);
+  const report = await inspectUsage(config, inputs);
+  assert.equal(report.current.documents, 20);
+  assert.equal(report.current.clean, true);
+  assert.equal(report.candidate.references, 1);
+  assert.equal(report.candidate.documents, 20);
+  // Two branch reads plus metadata, elements and notation for each of
+  // twenty baseline snapshots and the new revision of the changed library.
+  assert.equal(paths.length, 2 + 3 * 21);
+  for (const { project, commit } of [root, from, to, ...others]) {
+    const path = '/projects/' + project + '/commits/' + commit;
+    assert.equal(paths.filter((r) => r.path === path).length, 1);
+    assert.equal(paths.filter((r) => r.path === path + '/elements').length, 2);
+  }
+  paths.length = 0;
+  others[0].denied = true;
+  await assert.rejects(inspectUsage(config, inputs), /HTTP 403/);
+  assert.ok(paths.some((r) => r.path.endsWith('/commits/' + others[0].commit)));
+  assert.ok(!paths.some((r) => r.path.endsWith('/commits/' + to.commit)));
+});
+
+test('reusing a verified read never shares mutable documents between comparison results', async (t) => {
+  const extra = { project: id(20), commit: id(50), text: 'package Extra {}' };
+  const paths = install(t, false, [extra]);
+  const { previous, proposed } = await readUsageSources(config, inputs);
+  const find = (graph) =>
+    graph.projects.find((p) => p.project === extra.project);
+  const saved = structuredClone(previous);
+  find(proposed).documents[0].text = 'package Modified {}';
+  find(proposed).usages.push(from);
+  assert.deepEqual(previous, saved);
+  assert.equal(
+    paths.filter((r) => r.path.endsWith('/commits/' + extra.commit)).length,
+    1,
+  );
 });

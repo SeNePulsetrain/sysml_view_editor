@@ -14,7 +14,16 @@ import {
   type FlexoSnapshot,
 } from './flexo-client';
 import { ViewPicker } from './FlexoViews';
-import { FlexoLibraryComparison } from './FlexoLibraryComparison';
+import {
+  FlexoLibraryComparison,
+  type LibraryActions,
+} from './FlexoLibraryComparison';
+import {
+  confirmLibrary,
+  cancelLibraryReview,
+  libraryProblem,
+  type LibraryReview,
+} from './flexo-library-client';
 import type { SharedView } from './flexo-layout-client';
 import { flexoLabEnabled, FlexoSourceDownload } from './FlexoSourceDownload';
 import { FlexoImport } from './FlexoImport';
@@ -83,13 +92,58 @@ export function FlexoPicker({ busy, onOpen }: Props) {
   );
 }
 
-type State = FlexoData & { selection: FlexoSelection; error?: string };
+type LibraryResult = { commit: string } | { error: string };
+type State = FlexoData & {
+  selection: FlexoSelection;
+  error?: string;
+  libraryResult?: LibraryResult;
+};
 
 function useFlexo(onUpdating: (value: boolean) => void) {
   const [state, setState] = useState<State>({ selection: {} });
   const { selection } = state;
   const updateRequest = useRef<AbortController | null>(null);
   useEffect(() => () => updateRequest.current?.abort(), []);
+  function finishLibrary(
+    snapshot: FlexoSnapshot,
+    libraryResult: LibraryResult,
+  ) {
+    // A write or an uncertain result invalidates the displayed pins and local-open action.
+    setState((current) =>
+      current.snapshot === snapshot
+        ? { ...current, snapshot: undefined, libraryResult }
+        : current,
+    );
+  }
+  async function finishReview(
+    review: LibraryReview,
+    operation: 'cancel' | 'confirm',
+  ) {
+    if (updateRequest.current || state.snapshot !== review.snapshot) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    updateRequest.current = controller;
+    onUpdating(true);
+    try {
+      if (operation === 'cancel') {
+        await cancelLibraryReview(review, signal);
+        return;
+      }
+      const commit = await confirmLibrary(review, signal);
+      if (!signal.aborted) finishLibrary(review.snapshot, { commit });
+    } catch (error) {
+      if (!signal.aborted)
+        finishLibrary(review.snapshot, {
+          error:
+            operation === 'cancel'
+              ? 'Review closed locally. Flexo did not confirm cancellation. Reload the branch before comparing again.'
+              : libraryProblem(error, true),
+        });
+    } finally {
+      updateRequest.current = null;
+      if (!signal.aborted) onUpdating(false);
+    }
+  }
   async function update() {
     const { snapshot } = state;
     if (!snapshot?.update || updateRequest.current) return;
@@ -159,7 +213,7 @@ function useFlexo(onUpdating: (value: boolean) => void) {
       branches: next.branch ? state.branches : undefined,
     });
   }
-  return { state, select, update };
+  return { state, select, update, finishLibrary, finishReview };
 }
 
 function ChoiceField({
@@ -210,8 +264,40 @@ function ChoiceField({
   );
 }
 
+function ReloadLibrary({
+  result,
+  reload,
+}: {
+  result: LibraryResult;
+  reload: () => void;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  useEffect(() => button.current?.focus(), []);
+  return (
+    <div className="flexo-library-reload">
+      {'error' in result ? (
+        <p id={id} role="alert">
+          {result.error}
+        </p>
+      ) : (
+        <p id={id} role="status">
+          Library updated on Flexo. New branch commit{' '}
+          <code>{result.commit}</code>. Reload the branch to open the updated
+          files.
+        </p>
+      )}
+      <Button ref={button} aria-describedby={id} onClick={reload}>
+        Reload branch
+      </Button>
+    </div>
+  );
+}
+
 function Preview({ state, retry }: { state: State; retry: () => void }) {
   const { projects, branches, selection, snapshot, error } = state;
+  if (state.libraryResult)
+    return <ReloadLibrary result={state.libraryResult} reload={retry} />;
   const empty =
     projects?.length === 0
       ? 'No projects available.'
@@ -255,7 +341,13 @@ function Preview({ state, retry }: { state: State; retry: () => void }) {
   ) : null;
 }
 
-function LibraryPreview({ snapshot }: { snapshot: FlexoSnapshot }) {
+function LibraryPreview({
+  snapshot,
+  actions,
+}: {
+  snapshot: FlexoSnapshot;
+  actions: LibraryActions;
+}) {
   const [previewKey, setPreviewKey] = useState(0);
   const pins = snapshot.sources?.revisions.slice(1);
   if (!pins?.length) return null;
@@ -267,7 +359,12 @@ function LibraryPreview({ snapshot }: { snapshot: FlexoSnapshot }) {
         if (!event.currentTarget.open) setPreviewKey((key) => key + 1);
       }}
     >
-      <summary>
+      <summary
+        aria-disabled={actions.busy}
+        onClick={(event) => {
+          if (actions.busy) event.preventDefault();
+        }}
+      >
         {pins.length === 1
           ? '1 pinned library'
           : pins.length + ' pinned libraries'}
@@ -288,7 +385,11 @@ function LibraryPreview({ snapshot }: { snapshot: FlexoSnapshot }) {
           </li>
         ))}
       </ul>
-      <FlexoLibraryComparison key={previewKey} snapshot={snapshot} />
+      <FlexoLibraryComparison
+        key={previewKey}
+        snapshot={snapshot}
+        actions={actions}
+      />
     </details>
   );
 }
@@ -371,7 +472,8 @@ function FlexoForm({
   onCancel: () => void;
   onUpdating: (updating: boolean) => void;
 }) {
-  const { state, select, update } = useFlexo(onUpdating);
+  const { state, select, update, finishLibrary, finishReview } =
+    useFlexo(onUpdating);
   const {
     selection: { project, branch },
     projects,
@@ -410,7 +512,17 @@ function FlexoForm({
         onChange={(next) => select({ project, branch: next })}
       />
       <Preview state={state} retry={() => select({ project, branch })} />
-      {snapshot && <LibraryPreview snapshot={snapshot} />}
+      {snapshot && (
+        <LibraryPreview
+          snapshot={snapshot}
+          actions={{
+            busy,
+            confirm: (review) => void finishReview(review, 'confirm'),
+            cancel: (review) => void finishReview(review, 'cancel'),
+            invalidate: (error) => finishLibrary(snapshot, { error }),
+          }}
+        />
+      )}
       {labEnabled && snapshot?.update && (
         <CheckpointReview
           snapshot={snapshot}

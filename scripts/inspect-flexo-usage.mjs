@@ -1,12 +1,8 @@
 // Opt-in local audit for a pinned checkout. Do not send source text,
 // credentials or raw parser diagnostics to stdout or stderr.
-import {
-  readProjectRevision,
-  resolveProjectSources,
-} from '../src/lib/workspace/project/project-usage.ts';
-import { projectGraph } from '../src/lib/workspace/project/flexo-sources.ts';
+import { resolveProjectSources } from '../src/lib/workspace/project/project-usage.ts';
 import { readBranchHead } from './flexo-reader.mjs';
-import { checkoutWithLibraries, previewUsage } from './flexo-project-usage.mjs';
+import { readUsageSources } from './flexo-project-usage.mjs';
 async function check(documents) {
   const { prepareLibrary } = await import('./flexo-identity.mjs');
   const { Session } = await import('../static/vendor/sysml-toolkit/sysmlv2.js');
@@ -36,9 +32,7 @@ export async function inspectSources(input) {
 }
 
 export async function inspectUsage(options, args) {
-  if (args.length !== 3 && args.length !== 6) throw new Error();
-  const [project, branch, commit] = args;
-  const expected = readProjectRevision({ project, commit });
+  const [project, branch] = args;
   const settings = {
     ...options,
     signal: AbortSignal.any([
@@ -46,33 +40,18 @@ export async function inspectUsage(options, args) {
       ...(options.signal ? [options.signal] : []),
     ]),
   };
-  const data = await checkoutWithLibraries(settings, project, branch);
-  if (data.commit.toLowerCase() !== expected.commit || !data.dependencies)
-    throw new Error();
-  const report = await analyze(settings, data, args);
-  const latest = await readBranchHead(settings, project, branch);
-  if (latest !== data.commit)
-    throw new Error('The project changed during the library check.');
-  return report;
-}
-
-async function analyze(settings, data, args) {
-  const [, , , library, before, after] = args;
-  if (args.length === 3)
-    return {
-      current: await inspectSources(projectGraph(data, data.dependencies)),
-    };
-  const { previous, proposed, preview } = await previewUsage(
+  const { previous, proposed, preview } = await readUsageSources(
     settings,
-    data,
-    { project: library, commit: before },
-    { project: library, commit: after },
+    args,
   );
-  return {
-    current: await inspectSources(previous),
-    preview,
-    candidate: await inspectSources(proposed),
-  };
+  const current = await inspectSources(previous);
+  const result = proposed
+    ? { current, preview, candidate: await inspectSources(proposed) }
+    : { current };
+  const latest = await readBranchHead(settings, project, branch);
+  if (latest !== previous.root.commit)
+    throw new Error('The project changed during the library check.');
+  return result;
 }
 
 async function standardInput() {

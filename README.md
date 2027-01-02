@@ -241,7 +241,7 @@ The optional Node server expects the Flexo SysML v2 API with generated notation 
 
 This import is limited to Flexo's UUID-based API, up to 1,000 pages and 50,000 entries per collection, 16 MiB per JSON response and 5 MiB of UTF-8 source. The default page size is 100 (override with `FLEXO_PAGE_SIZE` from 1 to 100). A read times out after 30 seconds. Generated notation may omit original file boundaries, comments, diagram positions and unsupported data. A successful import does not establish a lossless round trip.
 
-To open a project with exact library versions, use the [pinned library workflow](docs/flexo-libraries.md). It covers the optional read-only gateway flag, offline files with multiple named sources, and the local command to check a candidate library version. An ordinary checkout stops when it detects a project binding.
+To open a project with exact library versions, use the [pinned library workflow](docs/flexo-libraries.md). It covers the optional read-only gateway flag, offline files with multiple named sources, and the local command to check a candidate library version. An ordinary checkout stops when it detects a project binding. A separate [library update launcher](docs/flexo-libraries.md#review-and-change-a-direct-binding-on-a-disposable-branch) can review and conditionally change one direct binding on a disposable branch.
 
 For publication and identity preservation, see the [integration research](docs/research/openmbee-flexo-mms.md) and [roadmap](docs/next-steps.md#4-flexo-checkout-then-reviewed-publication) for the proposed direction.
 

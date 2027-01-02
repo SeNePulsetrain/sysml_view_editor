@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useId,
   useRef,
   useState,
@@ -13,15 +14,30 @@ import {
   NativeSelectOption,
 } from '$lib/ui/primitives/native-select';
 import type { FlexoSnapshot } from './flexo-client';
-import { previewLibrary } from './flexo-library-client';
+import {
+  previewLibrary,
+  libraryReviewState,
+  reviewLibrary,
+  expiredReview,
+  libraryProblem,
+  type LibraryReport as Report,
+  type LibraryReview,
+} from './flexo-library-client';
 
-type Report = Awaited<ReturnType<typeof previewLibrary>>;
+export type LibraryActions = {
+  busy: boolean;
+  confirm: (review: LibraryReview) => void;
+  cancel: (review: LibraryReview) => void;
+  invalidate: (message: string) => void;
+};
 type Review = 'pending' | { error: string } | Report;
 
 export function FlexoLibraryComparison({
   snapshot,
+  actions,
 }: {
   snapshot: FlexoSnapshot;
+  actions: LibraryActions;
 }) {
   const [selected, setSelected] = useState('');
   const projects = snapshot.directLibraries;
@@ -33,12 +49,17 @@ export function FlexoLibraryComparison({
       aria-label="Preview a library change"
     >
       <h3>Preview a library change</h3>
-      <p>Simulation only. Open local copy always uses the pinned commits.</p>
+      <p>
+        {snapshot.canRepin
+          ? 'Comparison is read-only. Updating requires two clean checks and only one changed library pin.'
+          : 'Simulation only. Open local copy always uses the pinned commits.'}
+      </p>
       {projects.length > 1 && (
         <label>
           Direct library project
           <NativeSelect
             value={library}
+            disabled={actions.busy}
             onChange={(event) => setSelected(event.currentTarget.value)}
           >
             {projects.map((id) => (
@@ -49,7 +70,12 @@ export function FlexoLibraryComparison({
           </NativeSelect>
         </label>
       )}
-      <CompareCommit key={library} snapshot={snapshot} library={library} />
+      <CompareCommit
+        key={library}
+        snapshot={snapshot}
+        library={library}
+        actions={actions}
+      />
     </section>
   );
 }
@@ -57,17 +83,26 @@ export function FlexoLibraryComparison({
 function CompareCommit({
   snapshot,
   library,
+  actions,
 }: {
   snapshot: FlexoSnapshot;
   library: string;
+  actions: LibraryActions;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const request = useRef<AbortController | null>(null);
+  const focusAfterCancel = useRef(false);
   const [candidate, setCandidate] = useState('');
   const [review, setReview] = useState<Review>();
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (!actions.busy && focusAfterCancel.current) {
+      focusAfterCancel.current = false;
+      input.current?.focus();
+    }
+  }, [actions.busy, review]);
   function clear() {
     request.current?.abort();
     request.current = null;
@@ -75,6 +110,7 @@ function CompareCommit({
   }
   async function compare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (actions.busy) return;
     if (request.current) {
       clear();
       input.current?.focus();
@@ -105,6 +141,8 @@ function CompareCommit({
     }
   }
   const pending = review === 'pending';
+  const report = review && !pending && 'preview' in review ? review : undefined;
+  const eligibility = report && libraryReviewState(snapshot, report);
   const error =
     review && !pending && 'error' in review ? review.error : undefined;
   return (
@@ -114,6 +152,7 @@ function CompareCommit({
         <Input
           ref={input}
           id={id}
+          disabled={actions.busy}
           value={candidate}
           spellCheck={false}
           autoComplete="off"
@@ -125,18 +164,41 @@ function CompareCommit({
             setCandidate(event.target.value);
           }}
         />
-        <Button type="submit" variant="outline">
+        <Button type="submit" variant="outline" disabled={actions.busy}>
           {pending ? 'Stop comparison' : 'Compare commits'}
         </Button>
         {pending && <span role="status">Comparing commits…</span>}
+        {actions.busy && !report && (
+          <span role="status">Cancelling review…</span>
+        )}
         {error && (
           <p role="alert" id={id + '-error'}>
             {error}
           </p>
         )}
       </form>
-      {review && !pending && 'preview' in review && (
-        <Comparison report={review} form={form} />
+      {report && (
+        <>
+          <Comparison report={report} form={form} />
+          {eligibility === 'multiple' && (
+            <p role="status">
+              This candidate also changes other library pins. Only the selected
+              library can change.
+            </p>
+          )}
+          {eligibility === 'ready' && (
+            <LibraryUpdate
+              snapshot={snapshot}
+              report={report}
+              actions={actions}
+              cancel={(ticket) => {
+                focusAfterCancel.current = true;
+                clear();
+                if (ticket !== 'pending') actions.cancel(ticket);
+              }}
+            />
+          )}
+        </>
       )}
     </>
   );
@@ -220,6 +282,130 @@ function Comparison({
         </details>
       ) : (
         <p>No file changes</p>
+      )}
+    </section>
+  );
+}
+
+function LibraryUpdate({
+  snapshot,
+  report,
+  actions,
+  cancel,
+}: {
+  snapshot: FlexoSnapshot;
+  report: Report;
+  actions: LibraryActions;
+  cancel: (review: LibraryReview | 'pending') => void;
+}) {
+  const task = useRef<AbortController | null>(null);
+  const panel = useRef<HTMLElement>(null);
+  const [review, setReview] = useState<LibraryReview | 'pending'>();
+  useLayoutEffect(() => () => task.current?.abort(), []);
+  useEffect(() => {
+    if (!review || review === 'pending' || actions.busy) return;
+    const timeout = setTimeout(
+      () => actions.invalidate(expiredReview),
+      Math.max(0, review.expires - Date.now()),
+    );
+    return () => clearTimeout(timeout);
+  }, [review, actions]);
+  useEffect(() => {
+    if (
+      review &&
+      review !== 'pending' &&
+      panel.current?.contains(document.activeElement)
+    )
+      panel.current.scrollIntoView({ block: 'nearest' });
+  }, [review]);
+
+  async function check() {
+    if (task.current || actions.busy) return;
+    const controller = new AbortController();
+    task.current = controller;
+    panel.current?.focus();
+    setReview('pending');
+    try {
+      const result = await reviewLibrary(snapshot, report, controller.signal);
+      if (!controller.signal.aborted) setReview(result);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        actions.invalidate(libraryProblem(error, false));
+    }
+  }
+
+  return (
+    <section
+      ref={panel}
+      tabIndex={-1}
+      aria-label="Library update"
+      className="flexo-library-update"
+    >
+      {!review ? (
+        <Button
+          type="button"
+          disabled={actions.busy}
+          variant="outline"
+          onClick={() => void check()}
+        >
+          Review library update
+        </Button>
+      ) : (
+        <>
+          {review === 'pending' ? (
+            <p role="status">Verifying the library update…</p>
+          ) : (
+            <>
+              <strong role="status">
+                Confirming creates a commit on Flexo.
+              </strong>
+              <p>
+                This changes the direct library pin on {snapshot.projectName} /{' '}
+                {snapshot.branchName}. Your local work stays unchanged.
+              </p>
+              <dl>
+                <dt>Base</dt>
+                <dd>
+                  <code>{review.target.base}</code>
+                </dd>
+                <dt>Library</dt>
+                <dd>
+                  <code>{review.target.library}</code>
+                </dd>
+                <dt>From</dt>
+                <dd>
+                  <code>{review.target.from}</code>
+                </dd>
+                <dt>To</dt>
+                <dd>
+                  <code>{review.target.to}</code>
+                </dd>
+              </dl>
+            </>
+          )}
+          <div className="dialog-actions">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={actions.busy}
+              onClick={() => cancel(review)}
+            >
+              Cancel review
+            </Button>
+            {review !== 'pending' && (
+              <Button
+                type="button"
+                disabled={actions.busy}
+                onClick={() => actions.confirm(review)}
+              >
+                Confirm library update
+              </Button>
+            )}
+          </div>
+          {actions.busy && (
+            <p role="status">Creating the commit. Keep this window open…</p>
+          )}
+        </>
       )}
     </section>
   );

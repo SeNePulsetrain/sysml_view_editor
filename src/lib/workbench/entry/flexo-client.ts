@@ -42,6 +42,7 @@ const snapshot = Type.Object(
     count: positive,
     pages: positive,
     dependencies: Type.Optional(Type.Unknown()),
+    canRepin: Type.Optional(Type.Literal(true)),
     canRename: Type.Optional(Type.Literal(true)),
     canAppend: Type.Optional(Type.Literal(true)),
     canRetype: Type.Optional(Type.Literal(true)),
@@ -126,6 +127,7 @@ function loadSnapshot(
     !validCapabilities(result)
   )
     throw new Error();
+  if (result.canRepin && dependencies === undefined) throw new Error();
   if (dependencies !== undefined && (result.update || canWrite(result)))
     throw new Error();
   const sources =

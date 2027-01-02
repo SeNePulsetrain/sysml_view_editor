@@ -65,7 +65,19 @@ async function verifyCommit(options, { project, commit }) {
     invalid();
 }
 
-async function dependencies(options, data, usages) {
+async function readLibrary(options, pin) {
+  await verifyCommit(options, pin);
+  const { visit, usages } = collector();
+  const { text } = await readCommitSnapshot(
+    options,
+    pin.project,
+    pin.commit,
+    visit,
+  );
+  return { ...pin, documents: [{ name: 'generated.sysml', text }], usages };
+}
+
+async function dependencies(options, data, usages, verified) {
   const pinned = new Map([
     [data.project.toLowerCase(), data.commit.toLowerCase()],
   ]);
@@ -84,24 +96,19 @@ async function dependencies(options, data, usages) {
     }
   }
   enqueue(usages);
-  await verifyCommit(options, data);
+  if (!verified) await verifyCommit(options, data);
   for (const pin of pending) {
-    await verifyCommit(options, pin);
-    const child = collector();
-    const { text } = await readCommitSnapshot(
-      options,
-      pin.project,
-      pin.commit,
-      child.visit,
+    options.signal?.throwIfAborted();
+    const prior = verified?.find(
+      (item) => item.project === pin.project && item.commit === pin.commit,
     );
-    bytes += Buffer.byteLength(text);
+    const library = prior
+      ? structuredClone(prior)
+      : await readLibrary(options, pin);
+    bytes += Buffer.byteLength(library.documents[0].text);
     if (bytes > sourceLimits.bytes) invalid();
-    enqueue(child.usages);
-    libraries.push({
-      ...pin,
-      documents: [{ name: 'generated.sysml', text }],
-      usages: child.usages,
-    });
+    enqueue(library.usages);
+    libraries.push(library);
   }
   const result = { usages, libraries };
   try {
@@ -127,7 +134,31 @@ export async function checkoutWithLibraries(options, project, branch) {
 
 // No mutation or new branch selection: the consumer stays on the base commit.
 // Only the directly bound library changes in the hypothetical source graph.
-export async function previewUsage(options, data, source, destination) {
+export function previewUsage(options, data, source, destination) {
+  return simulate(options, data, source, destination);
+}
+
+// Only the checkout performed inside this call can supply already verified
+// revisions. An incoming snapshot, another user or a later request cannot.
+export async function readUsageSources(options, request) {
+  if (request.length !== 3 && request.length !== 6) invalid();
+  const [project, branch, commit, library, before, after] = request;
+  const expected = readProjectRevision({ project, commit });
+  const data = await checkoutWithLibraries(options, project, branch);
+  if (data.commit.toLowerCase() !== expected.commit || !data.dependencies)
+    invalid();
+  if (request.length === 3)
+    return { previous: projectGraph(data, data.dependencies) };
+  return simulate(
+    options,
+    data,
+    { project: library, commit: before },
+    { project: library, commit: after },
+    data.dependencies.libraries,
+  );
+}
+
+async function simulate(options, data, source, destination, verified) {
   if (options.drawings || options.drawing || options.imports) invalid();
   const from = readProjectRevision(source);
   const to = readProjectRevision(destination);
@@ -145,7 +176,7 @@ export async function previewUsage(options, data, source, destination) {
   const usages = root.usages.map((u) => (u.project === from.project ? to : u));
   const proposed = projectGraph(
     data,
-    await dependencies(options, data, usages),
+    await dependencies(options, data, usages, verified),
   );
   const preview = previewLibraryChange(previous, proposed, {
     from,
