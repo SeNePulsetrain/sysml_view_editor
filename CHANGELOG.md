@@ -6,6 +6,8 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Identify direct and indirect users of an exact library revision across explicitly selected Flexo branches.
+- Propose and recheck a pinned library change from separate local MCP clients. Review affected parts and views in the browser and recover verified receipts after a dropped reply without resending the commit.
 - Revoke a library review when the user explicitly cancels it. Keep the candidate and original documents independent during comparison.
 - Read unchanged library snapshots once per comparison and recheck permissions on the next request.
 - Review a direct library update on an explicitly enabled test branch, commit the binding conditionally and verify the result before reloading.

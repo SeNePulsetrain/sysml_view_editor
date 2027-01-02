@@ -1,5 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
+import { checkImpactDetails } from '../src/lib/workspace/project/proposal-impact.ts';
 import { readUsageReport } from '../src/lib/workspace/project/usage-report.ts';
 import { FlexoReaderError } from './flexo-reader.mjs';
 
@@ -55,7 +56,7 @@ export function sharedChecks(run) {
 }
 
 // CPU-intensive toolkit calls run outside the launcher's event loop.
-export function usageInspector({ endpoint, token, size }) {
+export function usageInspector({ endpoint, token, size }, withImpact = false) {
   return sharedChecks(async (request, client) => {
     const signal = AbortSignal.any([client, AbortSignal.timeout(120_000)]);
     signal.throwIfAborted();
@@ -64,11 +65,19 @@ export function usageInspector({ endpoint, token, size }) {
       {
         env: {},
         execArgv: [],
-        workerData: { options: { endpoint, token, size }, request },
+        workerData: { options: { endpoint, token, size }, request, withImpact },
       },
     );
     try {
       const [data] = await once(worker, 'message', { signal });
+      if (withImpact) {
+        const details = checkImpactDetails(data.details);
+        return {
+          report: readUsageReport(data.report, request),
+          impact: details.summary,
+          details,
+        };
+      }
       return readUsageReport(data, request);
     } catch {
       throw new FlexoReaderError(

@@ -13,6 +13,8 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from '$lib/ui/primitives/native-select';
+import { FlexoLibraryImpact } from './FlexoLibraryImpact';
+import { FlexoLibraryProposals } from './FlexoLibraryProposals';
 import type { FlexoSnapshot } from './flexo-client';
 import {
   previewLibrary,
@@ -39,9 +41,21 @@ export function FlexoLibraryComparison({
   snapshot: FlexoSnapshot;
   actions: LibraryActions;
 }) {
-  const [selected, setSelected] = useState('');
+  const [selection, setSelection] = useState({
+    library: '',
+    candidate: '',
+    generation: 0,
+  });
+  function choose(library: string, candidate = '') {
+    // Even the same proposal selected twice must start with no comparison or ticket.
+    setSelection((previous) => ({
+      library,
+      candidate,
+      generation: previous.generation + 1,
+    }));
+  }
   const projects = snapshot.directLibraries;
-  const library = selected || projects?.[0];
+  const library = selection.library || projects?.[0];
   if (!library || !projects?.includes(library)) return null;
   return (
     <section
@@ -54,13 +68,21 @@ export function FlexoLibraryComparison({
           ? 'Comparison is read-only. Updating requires two clean checks and only one changed library pin.'
           : 'Simulation only. Open local copy always uses the pinned commits.'}
       </p>
+      {snapshot.canRepin && !actions.busy && (
+        <FlexoLibraryProposals
+          key={library}
+          snapshot={snapshot}
+          invalidate={actions.invalidate}
+          onUse={choose}
+        />
+      )}
       {projects.length > 1 && (
         <label>
           Direct library project
           <NativeSelect
             value={library}
             disabled={actions.busy}
-            onChange={(event) => setSelected(event.currentTarget.value)}
+            onChange={(event) => choose(event.currentTarget.value)}
           >
             {projects.map((id) => (
               <NativeSelectOption value={id} key={id}>
@@ -71,7 +93,8 @@ export function FlexoLibraryComparison({
         </label>
       )}
       <CompareCommit
-        key={library}
+        key={selection.generation}
+        initialCandidate={selection.candidate}
         snapshot={snapshot}
         library={library}
         actions={actions}
@@ -81,11 +104,13 @@ export function FlexoLibraryComparison({
 }
 
 function CompareCommit({
+  initialCandidate,
   snapshot,
   library,
   actions,
 }: {
   snapshot: FlexoSnapshot;
+  initialCandidate: string;
   library: string;
   actions: LibraryActions;
 }) {
@@ -94,7 +119,10 @@ function CompareCommit({
   const form = useRef<HTMLFormElement>(null);
   const request = useRef<AbortController | null>(null);
   const focusAfterCancel = useRef(false);
-  const [candidate, setCandidate] = useState('');
+  const [candidate, setCandidate] = useState(initialCandidate);
+  useLayoutEffect(() => {
+    if (initialCandidate) input.current?.focus();
+  }, [initialCandidate]);
   const [review, setReview] = useState<Review>();
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
@@ -381,6 +409,9 @@ function LibraryUpdate({
                   <code>{review.target.to}</code>
                 </dd>
               </dl>
+              {review.details && (
+                <FlexoLibraryImpact details={review.details} />
+              )}
             </>
           )}
           <div className="dialog-actions">

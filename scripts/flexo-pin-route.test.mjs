@@ -121,3 +121,46 @@ test('pin gateway rejects foreign scope, missing origin and forged or malformed 
   assert.equal((await post(url, change, {}, 'review?extra=1')).status, 405);
   assert.deepEqual(calls, []);
 });
+
+test('proposals are local to the configured library launcher and never accept save fields', async (t) => {
+  const { open, calls } = await fixture(t);
+  const url = await open({ pinTarget: { project, branch } });
+  const read = await open({});
+  const state =
+    '/flexo-api/library/state?project=' + project + '&branch=' + branch;
+  assert.equal((await fetch(read + state, { headers })).status, 404);
+  assert.equal(
+    (await fetch(url + state + '&extra=1', { headers })).status,
+    404,
+  );
+  assert.equal(
+    (await fetch(url + state.replace(project, randomUUID()), { headers }))
+      .status,
+    404,
+  );
+  assert.equal((await post(read, change, {}, 'propose')).status, 405);
+  for (const action of ['propose', 'rebase']) {
+    assert.equal(
+      (await post(url, { ...change, ticket: randomUUID() }, {}, action)).status,
+      400,
+    );
+    assert.equal((await post(url, change, { origin: '' }, action)).status, 403);
+  }
+  assert.equal(
+    (await post(url, { ...change, project: randomUUID() }, {}, 'propose'))
+      .status,
+    403,
+  );
+  assert.equal(
+    (
+      await post(
+        url,
+        { ...change, id: randomUUID(), previous: randomUUID() },
+        {},
+        'rebase',
+      )
+    ).status,
+    409,
+  );
+  assert.deepEqual(calls, []);
+});

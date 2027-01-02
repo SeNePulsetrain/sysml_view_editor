@@ -31,7 +31,7 @@ export async function inspectSources(input) {
   };
 }
 
-export async function inspectUsage(options, args) {
+export async function inspectUsage(options, args, withImpact = false) {
   const [project, branch] = args;
   const settings = {
     ...options,
@@ -48,10 +48,17 @@ export async function inspectUsage(options, args) {
   const result = proposed
     ? { current, preview, candidate: await inspectSources(proposed) }
     : { current };
+  let details;
+  if (withImpact) {
+    if (!proposed || !current.clean || !result.candidate.clean)
+      throw new Error('Unverified proposal.');
+    const { libraryImpactDetails } = await import('./flexo-library-impact.mjs');
+    details = await libraryImpactDetails(previous, proposed);
+  }
   const latest = await readBranchHead(settings, project, branch);
   if (latest !== previous.root.commit)
     throw new Error('The project changed during the library check.');
-  return result;
+  return withImpact ? { report: result, details } : result;
 }
 
 async function standardInput() {

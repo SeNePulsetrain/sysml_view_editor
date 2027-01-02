@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import Type from 'typebox';
 import { Compile } from 'typebox/compile';
 import { readUsageReport } from '../src/lib/workspace/project/usage-report.ts';
+import { checkImpactDetails } from '../src/lib/workspace/project/proposal-impact.ts';
 import { validPinEndpoint } from './flexo-pin-commit.mjs';
 import { DrawingError } from './flexo-errors.mjs';
 
@@ -62,16 +63,23 @@ function requestIds(action, body, scope) {
   return [project, branch, base, library, from, to];
 }
 
+export function cleanLibraryReport(data, ids) {
+  const report = readUsageReport(data, ids);
+  if (!report.current.clean || !report.candidate.clean) throw declined();
+  // Require separate review of changes to the transitive dependency set.
+  const others = (side) =>
+    side.revisions.filter((item) => item.project !== ids[3]);
+  if (!isDeepStrictEqual(others(report.current), others(report.candidate)))
+    throw declined();
+  return report;
+}
+
 async function verified(plan, ids, signal) {
   try {
     const prepared = await plan.prepare(ids, signal);
-    const report = readUsageReport(await plan.inspect(ids, signal), ids);
-    if (!report.current.clean || !report.candidate.clean) throw declined();
-    // Require separate review of changes to the transitive dependency set.
-    const others = (side) =>
-      side.revisions.filter((item) => item.project !== ids[3]);
-    if (!isDeepStrictEqual(others(report.current), others(report.candidate)))
-      throw declined();
+    const result = await plan.inspect(ids, signal);
+    const report = cleanLibraryReport(result.report, ids);
+    const details = checkImpactDetails(result.details);
     signal.throwIfAborted();
     if (
       !uuid.Check(prepared.usage) ||
@@ -79,7 +87,7 @@ async function verified(plan, ids, signal) {
       !prepared.tag
     )
       throw declined();
-    return { report, ...prepared };
+    return { report, details, ...prepared };
   } catch (error) {
     if (error instanceof DrawingError && [409, 412].includes(error.status))
       throw stale();
@@ -91,6 +99,10 @@ async function verified(plan, ids, signal) {
 // one, and any attempt to write retires all competing reviews on this branch.
 export function pinReviews(scope, plan, now = () => performance.now()) {
   const tickets = new Map();
+  // A browser may lose a successful reply. Status has no path to save().
+  // Keep only identifiers, never the source or the review contents.
+  const receipts = new Map();
+  let pending;
   let busy = false;
   let blocked = false;
   let generation = 0;
@@ -98,7 +110,7 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
 
   async function propose(ids, signal) {
     const initial = generation;
-    const { usage, tag, report } = await verified(plan, ids, signal);
+    const { usage, tag, report, details } = await verified(plan, ids, signal);
     if (blocked || busy || initial !== generation) throw stale();
     const ticket = randomUUID();
     const time = now();
@@ -114,9 +126,10 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
       usage,
       tag,
       report: structuredClone(report),
+      details: structuredClone(details),
       expires: time + 300_000,
     });
-    return { ticket, usage, report };
+    return { ticket, usage, report, details };
   }
 
   function redeem(ticket, ids) {
@@ -130,24 +143,51 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
     tickets.delete(ticket);
     return previous;
   }
+  function prune() {
+    for (const [key, value] of receipts)
+      if (value.expires <= now()) receipts.delete(key);
+  }
+
+  async function status(ticket, ids) {
+    if (pending?.ticket === ticket && isDeepStrictEqual(pending.ids, ids)) {
+      if (pending.waiting) throw uncertain();
+      pending.waiting = true;
+      await pending.done.promise;
+    }
+    prune();
+    const previous = receipts.get(ticket);
+    if (!previous || !isDeepStrictEqual(previous.ids, ids)) throw uncertain();
+    return { ...previous.receipt };
+  }
+
   async function apply({ ticket, ...change }, ids, signal) {
     const previous = redeem(ticket, ids);
     tickets.clear();
     generation++;
     busy = true;
+    pending = { ticket, ids, done: Promise.withResolvers() };
     try {
-      const { usage, tag, report, save } = await verified(plan, ids, signal);
+      const { usage, tag, report, details, save } = await verified(
+        plan,
+        ids,
+        signal,
+      );
       if (
         previous.usage !== usage ||
         previous.tag !== tag ||
-        !isDeepStrictEqual(previous.report, report)
+        !isDeepStrictEqual(previous.report, report) ||
+        !isDeepStrictEqual(previous.details, details)
       )
         throw stale();
       signal.throwIfAborted();
       try {
         const { commit } = await save();
         if (!uuid.Check(commit) || commit === change.base) throw uncertain();
-        return { ...change, usage, commit };
+        const receipt = { ...change, usage, commit };
+        prune();
+        if (receipts.size >= 16) receipts.delete(receipts.keys().next().value);
+        receipts.set(ticket, { ids, receipt, expires: now() + 300_000 });
+        return { ...receipt };
       } catch (error) {
         if (error instanceof DrawingError) {
           if ([409, 412].includes(error.status)) throw stale();
@@ -159,12 +199,15 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
         throw uncertain();
       }
     } finally {
+      pending.done.resolve();
+      pending = undefined;
       busy = false;
     }
   }
 
   return async (action, body, client) => {
     const ids = requestIds(action, body, scope);
+    if (action === 'status') return status(body.ticket, ids);
     if (blocked) throw uncertain();
     if (busy) throw stale();
     const signal = AbortSignal.any([client, AbortSignal.timeout(165_000)]);

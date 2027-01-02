@@ -70,9 +70,11 @@ function comparison(extra = false) {
 
 type Updates = {
   dark?: boolean;
+  proposals?: (route: Route) => Promise<void>;
   review: (route: Route) => Promise<void>;
   cancel?: (route: Route) => Promise<void>;
   confirm?: (route: Route) => Promise<void>;
+  status?: (route: Route) => Promise<void>;
 };
 
 // Simulate only gateway responses. Opening and downloading use the real editor.
@@ -121,11 +123,17 @@ async function open(
         return updates.cancel
           ? updates.cancel(route)
           : route.fulfill({ json: { cancelled: true } });
+      if (path === statusPath) {
+        expect(updates.status).toBeDefined();
+        return updates.status!(route);
+      }
       expect(path).toBe(confirmPath);
       expect(updates.confirm).toBeDefined();
       return updates.confirm!(route);
     }
     expect(request.method()).toBe('GET');
+    if (path === proposalsPath && updates?.proposals)
+      return updates.proposals(route);
     if (path === projects)
       return route.fulfill({ json: [{ id: project, name: 'Drawing' }] });
     if (path === branches)
@@ -330,6 +338,7 @@ test('never target indirect pins or keep pending previews after editing, changin
 });
 const reviewPath = '/flexo-api/library/review';
 const confirmPath = '/flexo-api/library/confirm';
+const statusPath = '/flexo-api/library/status';
 const cancelPath = '/flexo-api/library/cancel';
 const change = {
   project,
@@ -343,6 +352,7 @@ const ticket = id(40);
 const receipt = { ...change, usage: id(41), commit: id(42) };
 const reviewCall = { path: reviewPath, body: change };
 const confirmCall = { path: confirmPath, body: { ...change, ticket } };
+const statusCall = { path: statusPath, body: confirmCall.body };
 const cancelCall = { path: cancelPath, body: { ...change, ticket } };
 function cleanReport() {
   const report = comparison();
@@ -393,6 +403,9 @@ for (const width of [1440, 390]) {
       await review.click();
       await expect(confirm).toBeEnabled();
       await expect(picker).toContainText('creates a commit');
+      await expect(
+        picker.getByRole('region', { name: 'Library impact' }),
+      ).toHaveCount(0);
       await expect(picker).toContainText(candidate);
       await expect(picker).toContainText(library.commit);
       expect(posts).toEqual([reviewCall]);
@@ -425,7 +438,8 @@ for (const width of [1440, 390]) {
 test('library updates are hidden without a capability even with two clean analyses', async ({
   page,
 }) => {
-  const { review, confirm } = await simulate(page);
+  const { review, confirm, button } = await simulate(page);
+  await expect(button('Load proposals')).toHaveCount(0);
   await expect(review).toHaveCount(0);
   await expect(confirm).toHaveCount(0);
 });
@@ -507,6 +521,8 @@ for (const failure of [
     async ({ page }) => {
       const { review, confirm, picker, posts, button } = await simulate(page, {
         review: approve,
+        status: (route) =>
+          route.fulfill({ status: 409, json: { error: 'raw private error' } }),
         confirm: (route) =>
           failure.status
             ? route.fulfill({
@@ -529,7 +545,11 @@ for (const failure of [
       await expect(confirm).toHaveCount(0);
       await expect(button('Open local copy')).toBeDisabled();
       await expect(button('Reload branch')).toBeEnabled();
-      expect(posts).toEqual([reviewCall, confirmCall]);
+      expect(posts).toEqual(
+        failure.status === 0
+          ? [reviewCall, confirmCall, statusCall]
+          : [reviewCall, confirmCall],
+      );
     },
   );
 }
@@ -724,3 +744,463 @@ for (const status of [409, 200, 0]) {
     },
   );
 }
+
+const proposalsPath = '/flexo-api/library/proposals';
+const suggestion = {
+  id: id(70),
+  library: library.project,
+  from: library.commit,
+  to: candidate,
+};
+const viewImpact = {
+  current: { views: 3, unavailable: 0 },
+  candidate: { views: 5, unavailable: 0 },
+  added: 2,
+  removed: 0,
+  changed: 1,
+  lost: 0,
+  recovered: 0,
+  unchanged: 2,
+  unverified: 0,
+};
+const secondSuggestion = {
+  impact: viewImpact,
+  id: id(71),
+  library: other.project,
+  from: other.commit,
+  to: id(72),
+};
+const proposed = { project, branch, base: commit, proposals: [suggestion] };
+
+async function suggestions(
+  page: Page,
+  respond: (route: Route) => Promise<void>,
+  extra?: 'direct' | 'indirect',
+  dark = false,
+) {
+  const calls: string[] = [];
+  const controls = await open(
+    page,
+    (route) => route.fulfill({ json: cleanReport() }),
+    extra,
+    {
+      review: approve,
+      dark,
+      proposals: async (route) => {
+        const request = route.request();
+        expect(request.headers().authorization).toBeUndefined();
+        expect(request.postData()).toBeNull();
+        calls.push(new URL(request.url()).search);
+        await respond(route);
+      },
+    },
+  );
+  const button = (name: string) =>
+    controls.picker.getByRole('button', { name, exact: true });
+  return {
+    ...controls,
+    calls,
+    load: button('Load proposals'),
+    useProposal: button('Use proposal'),
+  };
+}
+
+for (const width of [1440, 390]) {
+  test(
+    'use a proposal to fill the selected direct pin without network writes at ' +
+      width +
+      'px',
+    async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const { picker, input, load, useProposal, calls, paths, posts } =
+        await suggestions(
+          page,
+          (route) =>
+            route.fulfill({
+              json: { ...proposed, proposals: [suggestion, secondSuggestion] },
+            }),
+          'direct',
+          width === 390,
+        );
+      const choose = picker.getByRole('combobox', {
+        name: 'Direct library project',
+      });
+      const proposals = picker.getByRole('combobox', {
+        name: 'Proposal',
+        exact: true,
+      });
+      await expect(load).toBeEnabled();
+      await expect(useProposal).toHaveCount(0);
+      expect(calls).toEqual([]);
+      await load.press('Enter');
+      await proposals.selectOption(secondSuggestion.id);
+      await expect(picker).toContainText(secondSuggestion.id);
+      await expect(picker).toContainText(secondSuggestion.to);
+      await expect(picker).toContainText(
+        '3 current · 1 changed · 2 added · 5 total',
+      );
+      await expect(choose).toHaveValue(library.project);
+      await expect(input).toHaveValue('');
+      await useProposal.focus();
+      await expect(useProposal).toBeInViewport({ ratio: 1 });
+      expect(
+        await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      await testInfo.attach('Library proposals', {
+        body: await page.screenshot({
+          path: testInfo.outputPath('library-proposals.png'),
+        }),
+        contentType: 'image/png',
+      });
+      await useProposal.press('Enter');
+      await expect(choose).toHaveValue(other.project);
+      await expect(input).toHaveValue(secondSuggestion.to);
+      await expect(input).toBeFocused();
+      await expect(
+        picker.getByRole('region', { name: 'Library comparison' }),
+      ).toHaveCount(0);
+      await choose.selectOption(library.project);
+      await expect(input).toHaveValue('');
+      expect(calls).toEqual(['']);
+      expect(paths).toEqual([]);
+      expect(posts).toEqual([]);
+    },
+  );
+}
+
+test('using a proposal clears a previous ticket for the same commit without posting', async ({
+  page,
+}) => {
+  const { picker, input, load, useProposal, paths, posts, calls } =
+    await suggestions(page, (route) => route.fulfill({ json: proposed }));
+  const confirm = picker.getByRole('button', {
+    name: 'Confirm library update',
+  });
+  const review = picker.getByRole('button', { name: 'Review library update' });
+  await load.click();
+  await useProposal.click();
+  await expect(input).toHaveValue(candidate);
+  expect(paths).toEqual([]);
+  expect(posts).toEqual([]);
+  await input.press('Enter');
+  await review.click();
+  await expect(confirm).toBeVisible();
+  await load.click();
+  await useProposal.click();
+  await expect(confirm).toHaveCount(0);
+  await expect(review).toHaveCount(0);
+  await expect(input).toHaveValue(candidate);
+  await expect(input).toBeFocused();
+  expect(calls).toEqual(['', '']);
+  expect(paths).toEqual([usage]);
+  expect(posts).toEqual([reviewCall]);
+});
+
+test('reject the full proposal list for malformed, indirect, or unsafe suggestions without replacing manual input', async ({
+  page,
+}) => {
+  const invalid = [
+    { ...proposed, project: id(93) },
+    { ...proposed, branch: id(94) },
+    { ...proposed, extra: 'private' },
+    { ...proposed, proposals: [suggestion, secondSuggestion] },
+    {
+      ...proposed,
+      proposals: Array.from({ length: 17 }, (_, index) => ({
+        ...suggestion,
+        id: id(101 + index),
+        to: id(134 + index),
+      })),
+    },
+    ...[
+      { from: id(93) },
+      { to: library.commit },
+      { to: candidate.toUpperCase() },
+      { id: suggestion.id, to: id(80) },
+      { note: 'private' },
+      { impact: { ...viewImpact, removed: 1 } },
+      { impact: null },
+    ].map((change) => ({
+      ...proposed,
+      proposals: [
+        suggestion,
+        { ...suggestion, id: id(81), to: id(82), ...change },
+      ],
+    })),
+  ];
+  const replies: unknown[] = [
+    proposed,
+    ...invalid,
+    { ...proposed, proposals: [] },
+  ];
+  const { picker, input, load, useProposal, calls, paths, posts } =
+    await suggestions(
+      page,
+      (route) => route.fulfill({ json: replies.shift() }),
+      'indirect',
+    );
+  await input.fill(id(79));
+  await load.click();
+  await expect(useProposal).toBeVisible();
+  for (let index = 0; index < invalid.length; index++) {
+    await load.click();
+    await expect.poll(() => calls.length).toBe(index + 2);
+    await expect(picker.getByRole('alert')).toContainText(
+      'Could not verify the proposals',
+    );
+    await expect(useProposal).toHaveCount(0);
+    await expect(picker).not.toContainText('private');
+  }
+  await load.click();
+  await expect(picker).toContainText('No proposals for this branch.');
+  await expect(useProposal).toHaveCount(0);
+  await expect(input).toHaveValue(id(79));
+  expect(paths).toEqual([]);
+  expect(posts).toEqual([]);
+});
+
+test('stale proposal base invalidates the branch without writing', async ({
+  page,
+}) => {
+  const { picker, load, useProposal, paths, posts } = await suggestions(
+    page,
+    (route) => route.fulfill({ json: { ...proposed, base: id(90) } }),
+  );
+  await load.click();
+  await expect(
+    picker.getByRole('button', { name: 'Reload branch' }),
+  ).toBeFocused();
+  await expect(useProposal).toHaveCount(0);
+  await expect(
+    picker.getByRole('button', { name: 'Open local copy' }),
+  ).toBeDisabled();
+  expect(paths).toEqual([]);
+  expect(posts).toEqual([]);
+});
+
+test('discard late proposals after a branch change', async ({ page }) => {
+  const held: Route[] = [];
+  const { picker, branchField, load, useProposal, paths, posts } =
+    await suggestions(page, async (route) => {
+      held.push(route);
+    });
+  await load.click();
+  await expect.poll(() => held.length).toBe(1);
+  await expect(load).toBeDisabled();
+  await branchField.selectOption(id(4));
+  await held[0]!.fulfill({ json: proposed });
+  await expect(picker.getByText('1 element', { exact: true })).toBeVisible();
+  await expect(useProposal).toHaveCount(0);
+  await expect(load).toHaveCount(0);
+  expect(paths).toEqual([]);
+  expect(posts).toEqual([]);
+});
+
+for (const outcome of ['verified', 'mismatched', 'unavailable'] as const) {
+  test(
+    'check once after a lost confirmation without repeating the commit · ' +
+      outcome,
+    async ({ page }) => {
+      const held: Route[] = [];
+      const { picker, review, confirm, button, posts, branchField } =
+        await simulate(page, {
+          review: approve,
+          confirm: (route) => route.abort('connectionreset'),
+          status: async (route) => {
+            held.push(route);
+          },
+        });
+      await review.click();
+      await confirm.click();
+      await expect.poll(() => held.length).toBe(1);
+      try {
+        expect(posts).toEqual([reviewCall, confirmCall, statusCall]);
+        await expect(confirm).toBeDisabled();
+        await expect(button('Cancel review')).toBeDisabled();
+        await expect(branchField).toBeDisabled();
+        await page.keyboard.press('Escape');
+        await expect(picker).toBeVisible();
+      } finally {
+        const probe = held[0]!;
+        if (outcome === 'unavailable') await probe.abort('connectionreset');
+        else
+          await probe.fulfill({
+            json:
+              outcome === 'verified' ? receipt : { ...receipt, usage: id(79) },
+          });
+      }
+      await expect(button('Reload branch')).toBeFocused();
+      await expect(confirm).toHaveCount(0);
+      await expect(button('Open local copy')).toBeDisabled();
+      if (outcome === 'verified') {
+        await expect(picker).toContainText(receipt.commit);
+        await expect(picker.getByRole('alert')).toHaveCount(0);
+      } else {
+        await expect(picker.getByRole('alert')).toContainText(
+          'outcome is unknown. Do not retry.',
+        );
+        await expect(picker).not.toContainText(receipt.commit);
+      }
+      expect(posts).toEqual([reviewCall, confirmCall, statusCall]);
+    },
+  );
+}
+
+const libraryDetails = {
+  summary: viewImpact,
+  types: [
+    { name: 'Shapes::Triangle', status: 'added' },
+    { name: 'Shapes::Mark', status: 'changed' },
+    { name: 'Shapes::Point', status: 'removed' },
+  ],
+  usages: [{ name: 'Drawing::Canvas::spot', status: 'affected' }],
+  views: [
+    { view: 'Drawing::Plan', status: 'unchanged' },
+    { view: 'Drawing::Overview', status: 'changed' },
+    { view: 'Drawing::Profile', status: 'added' },
+    { view: 'Drawing::Section', status: 'added' },
+    { view: 'Drawing::Side', status: 'unchanged' },
+  ],
+};
+
+for (const width of [1440, 390]) {
+  test(
+    'identify part and view impact before confirmation at ' + width + 'px',
+    async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const { picker, review, confirm, posts, input } = await simulate(page, {
+        dark: width === 390,
+        review: (route) =>
+          route.fulfill({ json: { ...approved, details: libraryDetails } }),
+      });
+      const panel = picker.getByRole('region', { name: 'Library impact' });
+      await expect(panel).toHaveCount(0);
+      await review.click();
+      await expect(confirm).toBeEnabled();
+      await expect(panel).toBeVisible();
+      const definitions = panel.getByRole('list', { name: 'Part definitions' });
+      const usages = panel.getByRole('list', { name: 'Part usages' });
+      const views = panel.getByRole('list', { name: 'Views' });
+      for (const row of libraryDetails.types) {
+        await expect(
+          definitions.getByRole('listitem').filter({ hasText: row.name }),
+        ).toContainText(row.status);
+      }
+      await expect(
+        usages
+          .getByRole('listitem')
+          .filter({ hasText: 'Drawing::Canvas::spot' }),
+      ).toContainText('affected');
+      await expect(views.getByRole('listitem').first()).toContainText(
+        'Drawing::Overview',
+      );
+      for (const row of libraryDetails.views) {
+        await expect(
+          views.getByRole('listitem').filter({ hasText: row.view }),
+        ).toContainText(row.status);
+      }
+      await expect(panel).toContainText('1 changed · 2 added · 2 unchanged');
+      await definitions.focus();
+      await page.keyboard.press('Tab');
+      await expect(usages).toBeFocused();
+      expect(
+        await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      await testInfo.attach('Library impact', {
+        body: await page.screenshot({
+          path: testInfo.outputPath('library-impact.png'),
+        }),
+        contentType: 'image/png',
+      });
+      expect(posts).toEqual([reviewCall]);
+      await input.fill(id(93));
+      await expect(panel).toHaveCount(0);
+      await expect(confirm).toHaveCount(0);
+      expect(posts).toEqual([reviewCall]);
+    },
+  );
+}
+
+const noChanges = {
+  summary: {
+    ...viewImpact,
+    current: { views: 0, unavailable: 0 },
+    candidate: { views: 0, unavailable: 0 },
+    added: 0,
+    changed: 0,
+    unchanged: 0,
+  },
+  views: [],
+  types: [],
+  usages: [],
+};
+test('distinguish empty impact details from an older review without details', async ({
+  page,
+}) => {
+  const { picker, review, confirm, posts } = await simulate(page, {
+    review: (route) =>
+      route.fulfill({ json: { ...approved, details: noChanges } }),
+  });
+  await review.click();
+  const panel = picker.getByRole('region', { name: 'Library impact' });
+  await expect(panel).toContainText(
+    'No changes reported for part definitions.',
+  );
+  await expect(panel).toContainText('No changes reported for part usages.');
+  await expect(panel).toContainText('No views to compare.');
+  await expect(confirm).toBeEnabled();
+  expect(posts).toEqual([reviewCall]);
+});
+
+test('read long names and scroll many affected parts by keyboard at 360px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 720 });
+  const name = 'Shapes::' + 'VeryLongPartName'.repeat(60);
+  const usages = Array.from({ length: 80 }, (_, i) => ({
+    name: 'Drawing::Canvas::spot' + i,
+    status: 'affected',
+  }));
+  const details = {
+    ...noChanges,
+    types: [{ name, status: 'changed' }],
+    usages,
+  };
+  const { picker, review, confirm, button, posts } = await simulate(page, {
+    review: (route) => route.fulfill({ json: { ...approved, details } }),
+  });
+  await review.click();
+  const panel = picker.getByRole('region', { name: 'Library impact' });
+  const definitions = panel.getByRole('list', { name: 'Part definitions' });
+  await expect(definitions.getByText(name, { exact: true })).toBeVisible();
+  expect(
+    await definitions.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  expect(
+    await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  const list = panel.getByRole('list', { name: 'Part usages' });
+  await list.focus();
+  await page.keyboard.press('End');
+  await expect(
+    list.getByText('Drawing::Canvas::spot79', { exact: true }),
+  ).toBeInViewport();
+  await expect(confirm).toBeEnabled();
+  await button('Cancel review').click();
+  await expect(panel).toHaveCount(0);
+  expect(posts).toEqual([reviewCall, cancelCall]);
+});
+
+test('do not offer confirmation when detailed views disagree with the impact summary', async ({
+  page,
+}) => {
+  const details = { ...libraryDetails, views: libraryDetails.views.slice(1) };
+  const { picker, review, confirm, button, posts } = await simulate(page, {
+    review: (route) => route.fulfill({ json: { ...approved, details } }),
+  });
+  await review.click();
+  await expect(picker.getByRole('alert')).toContainText('Could not verify');
+  await expect(confirm).toHaveCount(0);
+  await expect(button('Reload branch')).toBeFocused();
+  expect(posts).toEqual([reviewCall]);
+});

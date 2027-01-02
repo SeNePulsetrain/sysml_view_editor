@@ -1,3 +1,4 @@
+import { checkImpactDetails } from '$lib/workspace/project/proposal-impact';
 import Type from 'typebox';
 import { Equal } from 'typebox/value';
 import { validator } from '$lib/contracts/validation';
@@ -64,7 +65,15 @@ const uuid = Type.String({
 });
 const closed = { additionalProperties: false };
 const readReview = validator(
-  Type.Object({ ticket: uuid, usage: uuid, report: Type.Unknown() }, closed),
+  Type.Object(
+    {
+      ticket: uuid,
+      usage: uuid,
+      report: Type.Unknown(),
+      details: Type.Optional(Type.Unknown()),
+    },
+    closed,
+  ),
   'Invalid library review',
 );
 const readReceipt = validator(
@@ -130,7 +139,7 @@ export const expiredReview =
   'The review or branch is out of date. Reload the branch and compare again.';
 
 async function post(
-  operation: 'review' | 'confirm' | 'cancel',
+  operation: 'review' | 'confirm' | 'cancel' | 'status',
   body: Record<string, string>,
   signal: AbortSignal,
 ) {
@@ -145,7 +154,9 @@ async function post(
     signal: AbortSignal.any([
       signal,
       AbortSignal.timeout(
-        { review: 180_000, confirm: 310_000, cancel: 30_000 }[operation],
+        { review: 180_000, confirm: 310_000, cancel: 30_000, status: 30_000 }[
+          operation
+        ],
       ),
     ]),
   });
@@ -188,6 +199,10 @@ export async function reviewLibrary(
     snapshot,
     target,
     ticket: review.ticket,
+    details:
+      review.details === undefined
+        ? undefined
+        : checkImpactDetails(review.details),
     usage: review.usage,
     expires: Date.now() + 5 * 60_000,
   };
@@ -207,9 +222,28 @@ export async function confirmLibrary(
 ) {
   const { target, ticket, usage } = review;
   if (Date.now() >= review.expires) throw new LibraryRefusal(expiredReview);
-  const { commit, ...receipt } = readReceipt(
-    await post('confirm', { ...target, ticket }, signal),
-  );
+  const request = { ...target, ticket };
+  let result: unknown;
+  try {
+    result = await post('confirm', request, signal);
+  } catch (error) {
+    if (
+      signal.aborted ||
+      !(
+        error instanceof TypeError ||
+        error instanceof SyntaxError ||
+        (error instanceof DOMException && error.name === 'TimeoutError')
+      )
+    )
+      throw error;
+    // Never replay the confirmation. Ask for the receipt of this ticket only.
+    try {
+      result = await post('status', request, signal);
+    } catch {
+      throw new Error('Cannot recover the receipt.');
+    }
+  }
+  const { commit, ...receipt } = readReceipt(result);
   if (
     !Equal(receipt, { ...target, usage }) ||
     commit.toLowerCase() === target.base.toLowerCase()

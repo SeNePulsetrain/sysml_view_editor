@@ -246,18 +246,8 @@ async function racePins({ consumer, library, preview, bind, first, extended }) {
   return { second, selected: pins[won] };
 }
 
-async function exercise(race, update) {
-  // listProjects performs the reader's credential and loopback checks before any writes.
-  assert.ok(config.endpoint);
-  const existing = new Set(
-    (await listProjects(config)).map((p) => p.id.toLowerCase()),
-  );
-  const library = await create(existing);
-  const consumer = await create(existing);
-  const original = await library.commit(shapes);
-  const initial = await consumer.commit(drawing);
-  const id = randomUUID();
-  const bind = (pin, tag) =>
+function binding(consumer, library, id = randomUUID()) {
+  return (pin, tag) =>
     consumer.commit(
       {
         '@type': 'Commit',
@@ -277,10 +267,79 @@ async function exercise(race, update) {
       false,
       tag,
     );
+}
+
+async function verifyConsumers(existing, library, original, consumer, first) {
+  const { inspectConsumers } = await import('./inspect-flexo-consumers.mjs');
+  const indirect = await create(existing);
+  const other = await create(existing);
+  const unused = await create(existing);
+  const latest = await library.commit(
+    'package Shapes { part def Mark; part def Star; }',
+    true,
+  );
+  async function attach(source, owner, target, pin) {
+    const initial = await owner.commit(source);
+    return binding(owner, target)(pin, await owner.guard(initial));
+  }
+  const through = await attach(
+    'package Collection {}',
+    indirect,
+    consumer,
+    first,
+  );
+  const different = await attach(drawing, other, library, latest);
+  const separate = await unused.commit('package Separate {}');
+  const expected = [
+    [consumer, first, 'direct', original],
+    [indirect, through, 'indirect', original],
+    [other, different, 'other-version', latest],
+    [unused, separate, 'unused', null],
+  ];
+  const args = expected.flatMap(([entry]) => [entry.project, entry.branch]);
+  const result = await inspectConsumers(config, [
+    library.project,
+    original,
+    ...args,
+  ]);
+  assert.deepEqual(result, {
+    library: library.project,
+    from: original,
+    consumers: expected.map(([{ project, branch }, base, relation, pin]) => ({
+      project,
+      branch,
+      base,
+      relation,
+      pin,
+    })),
+  });
+  for (const [entry, head] of expected) await entry.guard(head);
+  console.log(
+    'PASS four selected branches distinguished direct and indirect usage, a different version and an unrelated project without changing any head',
+  );
+}
+
+async function exercise(mode) {
+  const race = mode !== '';
+  const update = mode === '--race --review-update';
+  const proposals = mode === '--race --proposals';
+  // listProjects performs the reader's credential and loopback checks before any writes.
+  assert.ok(config.endpoint);
+  const existing = new Set(
+    (await listProjects(config)).map((p) => p.id.toLowerCase()),
+  );
+  const library = await create(existing);
+  const consumer = await create(existing);
+  const original = await library.commit(shapes);
+  const initial = await consumer.commit(drawing);
+  const id = randomUUID();
+  const bind = binding(consumer, library, id);
   const first = await bind(
     original,
     race ? await consumer.guard(initial) : undefined,
   );
+  if (mode === '--consumers')
+    return verifyConsumers(existing, library, original, consumer, first);
   const { project, branch } = consumer;
   const checkout = () => checkoutWithLibraries(config, project, branch);
   const current = await checkout();
@@ -297,6 +356,15 @@ async function exercise(race, update) {
     'package Shapes { part def Ring; }',
     true,
   );
+  if (proposals) {
+    const { checkProposals } = await import('./check-flexo-proposals.mjs');
+    return checkProposals(config, consumer, library, {
+      base: first,
+      from: original,
+      broken,
+      usage: id,
+    });
+  }
   const preview = (pin) =>
     inspectUsage(config, [
       project,
@@ -379,28 +447,29 @@ async function exercise(race, update) {
 }
 
 if (import.meta.main) {
+  const [flag, ...args] = process.argv.slice(2);
+  const mode = args.join(' ');
   if (
-    (process.argv.length !== 3 &&
-      !(
-        [4, 5].includes(process.argv.length) &&
-        process.argv[3] === '--race' &&
-        (process.argv.length === 4 || process.argv[4] === '--review-update')
-      )) ||
-    process.argv[2] !== '--create-synthetic-projects'
+    flag !== '--create-synthetic-projects' ||
+    ![
+      '',
+      '--race',
+      '--race --review-update',
+      '--race --proposals',
+      '--consumers',
+    ].includes(mode) ||
+    args.some((value) => !value || value.includes(' '))
   ) {
     console.error(
-      'Requires a disposable Flexo stack, FLEXO_URL, FLEXO_TOKEN and --create-synthetic-projects [--race [--review-update]].',
+      'Requires a disposable Flexo stack, FLEXO_URL, FLEXO_TOKEN and --create-synthetic-projects [--consumers | --race [--review-update|--proposals]].',
     );
     process.exitCode = 1;
   } else {
     try {
-      await exercise(
-        process.argv[3] === '--race',
-        process.argv[4] === '--review-update',
-      );
+      await exercise(mode);
     } catch (error) {
       const location = error?.stack?.match(
-        /(check-flexo-libr[\w-]+\.mjs:\d+):/,
+        /(check-flexo-[\w-]+\.mjs:\d+):/,
       )?.[1];
       console.error(
         'Library verification failed' +

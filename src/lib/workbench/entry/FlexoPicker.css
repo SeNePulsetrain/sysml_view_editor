@@ -174,14 +174,78 @@
 .flexo-library-reload p {
   margin: 6px 0 12px;
 }
+.flexo-library-proposals {
+  margin-top: 10px;
+}
+.flexo-library-proposals > p {
+  margin-top: 8px;
+}
+.flexo-proposal-preview {
+  background: var(--sysml-subtle);
+  border-radius: var(--sysml-control-radius);
+  margin-top: 8px;
+  padding: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.flexo-proposal-preview label {
+  margin: 0;
+}
+.flexo-proposal-preview button {
+  justify-self: start;
+}
+.flexo-proposal-preview dl,
 .flexo-library-update dl {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 6px 12px;
   font-size: 12px;
 }
+.flexo-proposal-preview dt,
 .flexo-library-update dt {
   color: var(--sysml-muted);
+}
+.flexo-library-impact {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: var(--sysml-control-radius);
+  background: var(--sysml-subtle);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.flexo-library-impact h4,
+.flexo-library-impact h5 {
+  font-weight: 600;
+}
+.flexo-library-impact h4 {
+  font-size: 14px;
+}
+.flexo-library-impact p {
+  margin: 0;
+  font-size: 12px;
+}
+.flexo-library-impact ul {
+  max-height: min(9rem, 17dvh);
+  overflow: auto;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.flexo-library-impact li {
+  background: transparent;
+  margin: 0;
+  padding: 3px 0;
+  grid-template-columns: 6.5em minmax(0, 1fr);
+  gap: 4px;
+}
+.flexo-library-impact li span {
+  color: var(--sysml-muted);
+  text-transform: capitalize;
+}
+.flexo-library-impact code {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .flexo-library-update .dialog-actions {
   margin-top: 16px;
@@ -190,6 +254,47 @@
   color: var(--sysml-error);
 }
 @media (max-width: 540px) {
+  .flexo-library-impact {
+    margin-top: 14px;
+    padding: 12px;
+    border-radius: var(--sysml-control-radius);
+    background: var(--sysml-subtle);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .flexo-library-impact h4,
+  .flexo-library-impact h5 {
+    font-weight: 600;
+  }
+  .flexo-library-impact h4 {
+    font-size: 14px;
+  }
+  .flexo-library-impact p {
+    margin: 0;
+    font-size: 12px;
+  }
+  .flexo-library-impact ul {
+    max-height: min(9rem, 17dvh);
+    overflow: auto;
+    margin-top: 4px;
+    font-size: 12px;
+  }
+  .flexo-library-impact li {
+    background: transparent;
+    margin: 0;
+    padding: 3px 0;
+    grid-template-columns: 6.5em minmax(0, 1fr);
+    gap: 4px;
+  }
+  .flexo-library-impact li span {
+    color: var(--sysml-muted);
+    text-transform: capitalize;
+  }
+  .flexo-library-impact code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .flexo-library-update .dialog-actions {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

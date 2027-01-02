@@ -106,7 +106,7 @@ async function metadata(response) {
   );
 }
 
-async function version(options, project, branch, expected) {
+async function branchState(options, project, branch) {
   const response = await send(
     options,
     '/projects/' + project + '/branches/' + branch,
@@ -122,6 +122,10 @@ async function version(options, project, branch, expected) {
   const head = canonical(item.head?.['@id']);
   if (Object.hasOwn(item, 'referencedCommit'))
     check(item.referencedCommit?.['@id'] === head);
+  return { head, tag };
+}
+async function version(options, project, branch, expected) {
+  const { head, tag } = await branchState(options, project, branch);
   if (head !== expected) throw stale();
   return tag;
 }
@@ -139,10 +143,9 @@ function elements(snapshot) {
   return new Map(snapshot.elements.map((item) => [item['@id'], item]));
 }
 
-function expectedChange(before, library, from, to) {
-  const expected = elements(before);
+export function canonicalUsages(items) {
   const usages = new Map();
-  for (const item of before.elements) {
+  for (const item of items) {
     if (item['@type'] !== 'ProjectUsage') continue;
     const project = canonical(item.usedProject?.['@id']);
     const commit = canonical(item.usedCommit?.['@id']);
@@ -154,6 +157,12 @@ function expectedChange(before, library, from, to) {
     );
     usages.set(project, item);
   }
+  return usages;
+}
+
+function expectedChange(before, library, from, to) {
+  const expected = elements(before);
+  const usages = canonicalUsages(before.elements);
   const current = usages.get(library);
   check(current?.usedCommit['@id'] === from);
   const usage = current['@id'];
@@ -162,7 +171,7 @@ function expectedChange(before, library, from, to) {
 }
 
 async function verifySaved(options, receipt, description, plan) {
-  const { project, branch, base, tag, text, expected } = plan;
+  const { project, base } = plan;
   const commit = canonical(receipt['@id']);
   check(
     commit !== base &&
@@ -174,6 +183,11 @@ async function verifySaved(options, receipt, description, plan) {
   // commit read must identify the exact parent and our unique description.
   if (receipt.previousCommit != null)
     check(receipt.previousCommit['@id'] === base);
+  return verifySuccessor(options, commit, description, plan);
+}
+
+async function verifySuccessor(options, commit, description, plan) {
+  const { project, branch, base, tag, text, expected } = plan;
   const info = await commitInfo(options, project, commit);
   check(
     info.previousCommit?.['@id'] === base && info.description === description,
@@ -182,6 +196,19 @@ async function verifySaved(options, receipt, description, plan) {
   check(after.text === text && isDeepStrictEqual(elements(after), expected));
   check((await version(options, project, branch, commit)) !== tag);
   return { commit };
+}
+
+// A broken connection can lose a successful reply. Only accept the exact
+// successor with our unique marker and a verified snapshot. Never resend.
+async function reconcile(plan, description) {
+  try {
+    const options = { ...plan.options, signal: AbortSignal.timeout(45_000) };
+    const { head, tag } = await branchState(options, plan.project, plan.branch);
+    check(head !== plan.base && tag !== plan.tag);
+    return await verifySuccessor(options, head, description, plan);
+  } catch {
+    throw new PinOutcomeUnknown();
+  }
 }
 
 async function publish(plan) {
@@ -210,20 +237,23 @@ async function publish(plan) {
       tag,
     );
   } catch {
-    throw new PinOutcomeUnknown();
+    return reconcile(plan, description);
   }
   // Only the conditional POST itself proves this particular attempt failed.
   if (response.status === 409 || response.status === 412) {
     await response.body?.cancel().catch(() => {});
     throw response.status === 409 ? new BranchBusyError() : stale();
   }
+  let receipt;
   try {
-    return await verifySaved(
-      options,
-      await metadata(response),
-      description,
-      plan,
-    );
+    receipt = await metadata(response);
+  } catch {
+    if ([200, 201].includes(response.status) || response.status >= 500)
+      return reconcile(plan, description);
+    throw new PinOutcomeUnknown();
+  }
+  try {
+    return await verifySaved(options, receipt, description, plan);
   } catch {
     throw new PinOutcomeUnknown();
   }

@@ -3,8 +3,8 @@ import { inspectUsage } from './inspect-flexo-usage.mjs';
 
 // Never include model text, tokens or exception messages in a failed report.
 try {
-  const { options, request } = workerData;
-  parentPort.postMessage(await inspectUsage(options, request));
+  const { options, request, withImpact } = workerData;
+  parentPort.postMessage(await inspectUsage(options, request, withImpact));
 } catch {
   parentPort.postMessage(null);
 }

@@ -19,6 +19,7 @@ import {
 } from './flexo-reader.mjs';
 
 import { checkoutWithLibraries } from './flexo-project-usage.mjs';
+import { libraryProposals } from './flexo-pin-proposals.mjs';
 import { preparePin } from './flexo-pin-commit.mjs';
 import { pinReviews, validatePinTarget } from './flexo-pin-review.mjs';
 import { usageInspector, usageRoute } from './flexo-usage-route.mjs';
@@ -291,9 +292,10 @@ async function servePinRequest(req, res, config, updates, inspect) {
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   if (req.method === 'POST') {
-    const action = /^\/flexo-api\/library\/(review|confirm|cancel)$/.exec(
-      req.url,
-    )?.[1];
+    const action =
+      /^\/flexo-api\/library\/(review|confirm|cancel|status|propose|rebase)$/.exec(
+        req.url,
+      )?.[1];
     if (!action) return res.writeHead(405, { Allow: 'GET' }).end();
     if (
       req.headers.origin !== 'http://' + req.headers.host ||
@@ -301,8 +303,27 @@ async function servePinRequest(req, res, config, updates, inspect) {
     )
       return res.writeHead(403).end();
     const body = await posted(req).catch(() => null);
-    return send(res, 200, await updates(action, body, controller.signal));
+    const handle =
+      action === 'propose' || action === 'rebase'
+        ? updates.inbox
+        : updates.approvals;
+    return send(res, 200, await handle(action, body, controller.signal));
   }
+  if (req.url === '/flexo-api/library/proposals')
+    return send(
+      res,
+      200,
+      await updates.inbox('proposals', null, controller.signal),
+    );
+  if (
+    req.url ===
+    '/flexo-api/library/state?project=' + project + '&branch=' + branch
+  )
+    return send(
+      res,
+      200,
+      await updates.inbox('state', null, controller.signal),
+    );
   const root = '/flexo-api/projects';
   const branches = root + '/' + project + '/branches';
   if (req.url === root) return send(res, 200, [{ id: project, name: project }]);
@@ -425,15 +446,17 @@ export async function createFlexoServer(config, directory = build) {
   const pinTarget = validatePinTarget(config);
   if (pinTarget) config = { ...config, pinTarget };
   const inspect = config.projectUsage && usageInspector(config);
-  const updates =
-    pinTarget &&
-    pinReviews(pinTarget, {
-      inspect,
+  const analyze = pinTarget && usageInspector(config, true);
+  const updates = pinTarget && {
+    inbox: libraryProposals(config, analyze),
+    approvals: pinReviews(pinTarget, {
+      inspect: analyze,
       prepare(ids, signal) {
         const { token, endpoint, size } = config;
         return preparePin({ token, endpoint, size, signal }, ids);
       },
-    });
+    }),
+  };
   const serveAsset = await assets(directory, config.imports === true);
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');

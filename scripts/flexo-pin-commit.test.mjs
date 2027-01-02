@@ -294,10 +294,32 @@ test('only the conditional write can prove a busy or stale refusal', async (t) =
   }
 });
 
+test('a lost success reply is recovered from the exact guarded successor, never by rewriting', async (t) => {
+  for (const outcome of [{ lost: true }, { reject: 502 }]) {
+    const s = fixture(t);
+    const plan = await preparePin(s.options, ids);
+    Object.assign(s, outcome);
+    assert.deepEqual(await plan.save(), { commit: saved });
+    await assert.rejects(plan.save());
+    assert.equal(s.posts.length, 1);
+    assert.ok(
+      s.calls
+        .slice(s.calls.findIndex(({ init }) => init.method === 'POST') + 1)
+        .every(({ init }) => !init.method || init.method === 'GET'),
+    );
+  }
+});
+
 test('loss, ambiguous receipts and post-write drift have an uncertain outcome and never retry', async (t) => {
   for (const failure of [
-    { lost: true },
-    { reject: 500 },
+    { lost: true, info: { description: 'another writer' } },
+    { lost: true, info: { previousCommit: ref(randomUUID()) } },
+    { lost: true, after: [pin(from), unchanged] },
+    { lost: true, text: source + ' ' },
+    { lost: true, readbackStatus: 404 },
+    { lost: true, branch: { head: ref(base), referencedCommit: ref(base) } },
+    { lost: true, headers: { ETag: tag } },
+    { reject: 500, readbackStatus: 502 },
     { readbackStatus: 409 },
     { readbackStatus: 412 },
     { receipt: { owningProject: ref(randomUUID()) } },
