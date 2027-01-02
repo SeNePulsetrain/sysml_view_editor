@@ -19,6 +19,23 @@ To undo, pass the saved `reversal` as `proposal` to `review_proposal` with the l
 
 The optional preflight applies to individual edits of existing members. Additions and multi-edit plans have no such guarantee. It cannot reserve the branch or guarantee a future reversal.
 
+## Check proposals from multiple clients
+
+A review-only or writable client can call `check_proposals` with `onto` set to the current commit from `read_model` and `proposals` set to one to eight original proposals from `review_change` or `review_plan`. All must have the same project, branch and starting commit. Keep the originals in order. Reversal references have their own review workflow.
+
+The client reads the history once, oldest change first after collecting the pages. It checks each proposal against the same head and compares the remaining candidates in pairs. A second snapshot must still match. No review or approval is issued. An existing pending review remains subject to its original base and expiry.
+
+| Status in `results` | How to proceed                                                                                                                                                                                                                                             |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reviewable`        | Inspect the current `edit` and `overlapsWith`. The latter lists zero-based input indices for other candidates that touch the same element or cannot transfer independently in both directions. Choose one original proposal for a fresh `review_proposal`. |
+| `conflict`          | Inspect `change.commit` and the recorded edit. This is the first step that prevented safe transfer, even if a later commit restored the original value. Resolve the intent explicitly.                                                                     |
+| `matched`           | The latest verified commit made the requested change. Do not send it again.                                                                                                                                                                                |
+| `matchedEarlier`    | An earlier verified commit made that change. Inspect later edits with `compare_model` before deciding what is still needed.                                                                                                                                |
+
+For example, two proposals may both change a width of 8, one to 9 and one to 10. Before either is saved, each can be reviewed and points to the other in `overlapsWith`. Once the first is saved, checking the same input against the new head reports `matched` and `conflict`. An independent height proposal may still be reviewed.
+
+Only the first blocking step is reported per proposal. A pairwise check cannot prove a group of three or more edits works together. The check fails as a whole on invalid input, unverifiable history or gateway previews, or a changing head. Review and approve one edit at a time and check again after every save.
+
 ## Preview a connection
 
 In either review mode call `preview_connection` with `base`, `owner`, a fresh connection `name`, and the two distinct direct part names `from` and `to`. Both parts must belong to that definition. The pinned Toolkit checks the proposed source and resolves the two ends under the selected owner. The client rereads the snapshot before returning `before`, `after` and `previewOnly: true`.

@@ -759,6 +759,7 @@ test('review-only sessions can inspect proposals, but never publish a model or l
       'preview_connection',
       'review_change',
       'review_plan',
+      'check_proposals',
       'review_revert',
       'rebase_change',
       'review_proposal',
@@ -825,6 +826,7 @@ test('review-only without view tools never enables writes or rendering', async (
       'preview_connection',
       'review_change',
       'review_plan',
+      'check_proposals',
       'review_revert',
       'rebase_change',
       'review_proposal',
@@ -2528,4 +2530,185 @@ test('cancel during preflight consumes the old approval without sending a write'
   assert.equal((await session.call('read_model')).blocked, false);
   await session.call('commit_change', confirm(proposal), /unavailable/);
   assert.deepEqual(state.posts, ['/flexo-api/review']);
+});
+test('check_proposals identifies the first conflicting commit and keeps the writer review intact', async (t) => {
+  const { port, state } = await fixture(t);
+  const a = stdio(t, port, false, false, true).call;
+  const b = stdio(t, port, true).call;
+  const { proposals } = await a('review_plan', { base, edits: planEdits });
+  const third = await a('review_change', {
+    ...edit(base, 'width', '10'),
+    requireReversible: true,
+  });
+  const peer = await b('review_change', edit(base, 'height', '13'));
+  const saved = await b('commit_change', confirm(peer));
+  const pending = await b('review_change', edit(saved.commit, 'width', '15'));
+  const ticket = state.ticket;
+  const args = {
+    onto: saved.commit,
+    proposals: [...proposals, third.proposal, peer.proposal],
+  };
+  const expected = ['reviewable', 'conflict', 'reviewable', 'matched'];
+  for (const call of [a, b]) {
+    const offset = state.posts.length;
+    const previousChecks = state.reversals;
+    const result = await call('check_proposals', args);
+    assert.equal(state.reversals, previousChecks + 1);
+    assert.deepEqual(
+      result.results.map((r) => r.status),
+      expected,
+    );
+    assert.equal(result.onto, saved.commit);
+    assert.equal(result.base, base);
+    assert.equal(result.steps, 1);
+    assert.equal(result.results[1].change.commit, saved.commit);
+    assert.equal(result.results[1].change.oldType, '11');
+    assert.equal(result.results[1].change.newType, '13');
+    assert.equal(result.results[3].change.commit, saved.commit);
+    assert.deepEqual(result.results[0].overlapsWith, [2]);
+    assert.deepEqual(result.results[2].overlapsWith, [0]);
+    assert.equal(result.results[2].edit.newType, '10');
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /ticket|"review"|"after"|"before"/,
+    );
+    assert.deepEqual(
+      state.posts.slice(offset),
+      Array(2).fill('/flexo-api/preview'),
+    );
+    assert.equal(state.ticket, ticket);
+  }
+  assert.equal(state.published, 1);
+  const next = await b('commit_change', confirm(pending));
+  const follow = await a('check_proposals', { ...args, onto: next.commit });
+  assert.deepEqual(
+    follow.results.map((r) => r.status),
+    ['conflict', 'conflict', 'conflict', 'matchedEarlier'],
+  );
+  assert.equal(follow.results[3].change.commit, saved.commit);
+  assert.equal(follow.results[0].change.commit, next.commit);
+  assert.equal(state.published, 2);
+});
+
+test('check_proposals refuses mixed origins, forged targets, stale reads and write fields', async (t) => {
+  const { port, state } = await fixture(t);
+  const { rpc, call } = stdio(t, port, false, false, true);
+  const listing = await rpc('tools/list', { _meta: modern });
+  assert.equal(
+    listing.result.tools.find((item) => item.name === 'check_proposals')
+      .annotations.readOnlyHint,
+    true,
+  );
+  const { proposal: p } = await call('review_change', edit(base, 'width', '9'));
+  const invoke = async (proposals, extra = {}) =>
+    rpc('tools/call', {
+      _meta: modern,
+      name: 'check_proposals',
+      arguments: { onto: base, proposals, ...extra },
+    });
+  for (const list of [
+    [],
+    Array(9).fill(p),
+    [{ ...p, ticket: randomUUID() }],
+    [{ ...p, kind: 'revert' }],
+  ])
+    assert.equal((await invoke(list)).error.code, -32602);
+  assert.equal((await invoke([p], { confirm: true })).error.code, -32602);
+  state.posts.length = 0;
+  for (const key of ['project', 'branch', 'base'])
+    await call(
+      'check_proposals',
+      { onto: base, proposals: [p, { ...p, [key]: randomUUID() }] },
+      /same project/,
+    );
+  assert.deepEqual(state.posts, []);
+  await call(
+    'check_proposals',
+    { onto: base, proposals: [{ ...p, element: randomUUID() }] },
+    /different element/,
+  );
+  await call(
+    'check_proposals',
+    { onto: base, proposals: [{ ...p, oldType: '2' }] },
+    /supported/,
+  );
+  let reads = 0;
+  state.intercept = (path) => {
+    if (path.endsWith('/snapshot') && ++reads === 2)
+      state.head = { ...state.head, commit: randomUUID() };
+    return false;
+  };
+  await call('check_proposals', { onto: base, proposals: [p] }, /branch/);
+  assert.equal(reads, 2);
+  assert.equal(state.published, 0);
+  assert.ok(state.posts.every((url) => url === '/flexo-api/preview'));
+});
+
+test('check_proposals follows verified pages once and flags earlier collisions even after restoration', async (t) => {
+  const { port, state } = await fixture(t);
+  const a = stdio(t, port, false, false, true).call;
+  const b = stdio(t, port, true).call;
+  const { proposals } = await a('review_plan', { base, edits: planEdits });
+  let onto = base;
+  const commits = [];
+  for (const value of ['14', '15', '16', '17', '11']) {
+    const peer = await b('review_change', edit(onto, 'height', value));
+    onto = (await b('commit_change', confirm(peer))).commit;
+    commits.push(onto);
+  }
+  const history = [];
+  state.intercept = (path) => {
+    if (path.includes('/history')) history.push(path);
+    return false;
+  };
+  const result = await a('check_proposals', { onto, proposals });
+  assert.equal(result.steps, 5);
+  assert.equal(history.length, 2);
+  assert.equal(result.results[0].status, 'reviewable');
+  assert.deepEqual(result.results[0].overlapsWith, []);
+  assert.equal(result.results[1].status, 'conflict');
+  assert.equal(result.results[1].change.commit, commits[0]);
+  assert.equal(state.published, 5);
+});
+test('check_proposals flags competing new names and combined cycles without invalidating independent edits', async (t) => {
+  const { port, state } = await fixture(t);
+  const a = stdio(t, port, false, false, true).call;
+  const proposals = [];
+  for (const item of [
+    { kind: 'rename', owner: 'Plot', name: 'a', value: 'leaf' },
+    { kind: 'addition', owner: 'Plot', name: 'leaf', value: 'Tree' },
+    { kind: 'addition', owner: 'Leaf', name: 'child', value: 'Tree' },
+    { kind: 'addition', owner: 'Tree', name: 'child', value: 'Leaf' },
+    ...planEdits,
+    { kind: 'attribute', owner: 'Plot', name: 'depth', value: '0' },
+    { kind: 'definition', owner: 'Garden', name: 'Bud' },
+  ])
+    proposals.push((await a('review_change', { base, ...item })).proposal);
+  const result = await a('check_proposals', { onto: base, proposals });
+  assert.equal(result.steps, 0);
+  assert.deepEqual(
+    result.results.map((r) => r.overlapsWith),
+    [[1], [0], [3], [2], [], [], [], []],
+  );
+  assert.equal(state.ticket, undefined);
+  assert.equal(state.published, 0);
+});
+test('check_proposals tracks renamed targets and refuses a forged UUID even for a historical match', async (t) => {
+  const { port, state } = await fixture(t, { ...element, b: element.a });
+  const a = stdio(t, port, false, false, true).call;
+  const b = stdio(t, port, true).call;
+  const draft = await a('review_change', partEdit(base, 'retype', 'a', 'Leaf'));
+  const rename = await a('review_change', partEdit(base, 'rename', 'a', 'b'));
+  const { commit: onto } = await savePart(b, base, 'rename', 'a', 'b');
+  const args = { onto, proposals: [draft.proposal, rename.proposal] };
+  const { results } = await a('check_proposals', args);
+  assert.equal(results[0].edit.oldName, 'b');
+  assert.equal(results[0].edit.newType, 'Leaf');
+  assert.equal(results[1].status, 'matched');
+  await a(
+    'check_proposals',
+    { onto, proposals: [{ ...rename.proposal, element: randomUUID() }] },
+    /different element/,
+  );
+  assert.equal(state.published, 1);
 });
