@@ -91,7 +91,7 @@ function pack(row, stride) {
     .map((offset, i) => offset + i * stride);
 }
 
-function arrangeRows(nodes, parents, spacing) {
+function arrangeRows(nodes, parents, spacing, offsets = new Map()) {
   const centers = new Map(),
     points = [];
   let y = 12;
@@ -112,19 +112,66 @@ function arrangeRows(nodes, parents, spacing) {
       ...ready.map((node) => Math.round(node.width) + 48),
     );
     const xs = pack(row, step);
+    // Smooth-step elbows lie halfway between rows. Leave the last inbound
+    // elbow above this row and the first outbound one below its deepest box.
+    const depth = Math.max(
+      ...ready.map((node) => offsets.get(node.symbol) ?? 0),
+    );
+    y += depth;
     for (const [i, { node }] of row.entries()) {
       centers.set(node.symbol, xs[i]);
-      points.push({ node, x: xs[i] - Math.round(node.width) / 2, y });
+      points.push({
+        node,
+        x: xs[i] - Math.round(node.width) / 2,
+        y: y + (offsets.get(node.symbol) ?? 0),
+      });
     }
     y +=
       Math.max(...ready.map((node) => Math.round(node.height))) +
-      spacing.vertical;
+      spacing.vertical +
+      2 * depth;
     pending = pending.filter((node) => !centers.has(node.symbol));
   }
   return points;
 }
 
-export function alignPackage(symbols, edges, geometry) {
+// Place siblings that use the same local definition together. The SVG paints
+// edges in evaluator order. Fan in from the outside so later, shorter paths
+// leave earlier labels visible. Larger groups also need separate bend heights.
+function groupUsages(symbols, edges, spacing) {
+  const members = new Map(symbols.map((node) => [node.symbol, node]));
+  const groups = new Map(),
+    membership = new Map();
+  for (const edge of edges) {
+    if (edge.kind !== 'typing') continue;
+    const node = members.get(edge.from);
+    const key = node.parent + ':' + edge.to;
+    if (!groups.has(key)) groups.set(key, []);
+    const group = groups.get(key);
+    group.push(node);
+    membership.set(node, group);
+  }
+  const offsets = new Map();
+  const order = [];
+  for (const node of symbols) {
+    const group = membership.get(node);
+    if (!group) order.push(node);
+    else if (!offsets.has(node.symbol)) {
+      const arranged = Array(group.length);
+      for (const [i, child] of group.entries()) {
+        const tier = Math.floor(i / 2);
+        arranged[i % 2 ? group.length - 1 - tier : tier] = child;
+        const offset =
+          group.length > 4 ? tier * Math.ceil(spacing.vertical / 2) : 0;
+        offsets.set(child.symbol, offset);
+      }
+      order.push(...arranged);
+    }
+  }
+  return { order, offsets };
+}
+
+export function alignPackage(symbols, edges, geometry, grouped = false) {
   const roots = symbols.filter((node) => !node.parent);
   const pkg = roots[0];
   requireLab(
@@ -136,10 +183,12 @@ export function alignPackage(symbols, edges, geometry) {
   );
   const spacing = measuredSpacing(edges, geometry);
   const parents = links(symbols, edges, pkg);
+  const groups = grouped ? groupUsages(symbols, edges, spacing) : null;
   const points = arrangeRows(
-    symbols.filter((node) => node !== pkg),
+    (groups?.order ?? symbols).filter((node) => node !== pkg),
     parents,
     spacing,
+    groups?.offsets,
   );
   // The package symbol has no incident edges. Keep it left of the first row.
   points.push({

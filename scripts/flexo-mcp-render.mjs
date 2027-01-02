@@ -255,20 +255,47 @@ function verified(scene, presentation) {
   return positions;
 }
 
-function crop(scene, { owner, kind, label }) {
-  const title = owner;
-  const subtitle = [kind, label, scene.count + ' symbols'].join('  ·  ');
-  const scale = Math.min(
+// Measure in the standard editor viewport. Only the frozen PNG frame can
+// change aspect ratio, within the original pixel budget and a 4K side cap.
+function previewScale(scene, kind, titleWidth) {
+  const ordinary = Math.min(
     1,
     (viewport.width - 52) / scene.width,
     (viewport.height - 120) / scene.height,
   );
-  requireLab(Number.isFinite(scale) && scale >= 0.4, crowded);
-  const width = Math.max(
-    360,
-    22 * title.length + 48,
-    Math.ceil(scene.width * scale) + 48,
+  if (kind === 'overview' || kind === 'package') {
+    for (
+      let percent = 100;
+      percent >= 40 && percent / 100 > ordinary;
+      percent--
+    ) {
+      const scale = percent / 100;
+      const width = Math.max(titleWidth, Math.ceil(scene.width * scale) + 48);
+      const height = Math.ceil(scene.height * scale) + 116;
+      if (
+        width <= 4096 &&
+        height <= 4096 &&
+        width * height <= viewport.width * viewport.height
+      )
+        return scale;
+    }
+  }
+  return ordinary;
+}
+
+export function crop(scene, { owner, kind, label }) {
+  const title = owner;
+  const subtitle = [kind, label, scene.count + ' symbols'].join('  ·  ');
+  requireLab(
+    [scene.width, scene.height].every(
+      (size) => Number.isFinite(size) && size > 0,
+    ),
+    crowded,
   );
+  const titleWidth = Math.max(360, 22 * title.length + 48);
+  const scale = previewScale(scene, kind, titleWidth);
+  requireLab(Number.isFinite(scale) && scale >= 0.4, crowded);
+  const width = Math.max(titleWidth, Math.ceil(scene.width * scale) + 48);
   const height = Math.ceil(scene.height * scale) + 116;
   const x = (width - scene.width * scale) / 2 - scene.x * scale;
   const y = 92 - scene.y * scale;
@@ -299,6 +326,11 @@ export async function renderView(definition, presentation, labels, signal) {
     const { symbols, edges, modelHash } = scene;
     const bounds = crop(scene, labels);
     await pane.evaluate(frame, bounds);
+    if (bounds.width > viewport.width || bounds.height > viewport.height)
+      await page.setViewportSize({
+        width: bounds.width,
+        height: bounds.height,
+      });
     const png = await page
       .locator('#view-export')
       .screenshot({ animations: 'disabled', type: 'png' });
