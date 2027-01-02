@@ -154,7 +154,7 @@ export async function loadFlexo(
   if (branch) path += `/${branch.id}/snapshot`;
   const response = await fetch(path, {
     headers: { 'X-Flexo-Client': 'editor' },
-    credentials: 'omit',
+    credentials: flexoCredentials(),
     redirect: 'error',
     cache: 'no-store',
     signal,
@@ -187,4 +187,12 @@ export async function loadFlexo(
   } catch {
     throw new Error('Flexo returned incomplete or mismatched data.');
   }
+}
+
+// Only the opt-in team launcher challenges for a browser account.
+export function flexoCredentials(): RequestCredentials {
+  return typeof document !== 'undefined' &&
+    document.querySelector('meta[name="flexo-team"][content="enabled"]')
+    ? 'same-origin'
+    : 'omit';
 }

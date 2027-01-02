@@ -180,6 +180,59 @@
 .flexo-library-proposals > p {
   margin-top: 8px;
 }
+.flexo-review-history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.flexo-review-history button {
+  justify-self: start;
+}
+.flexo-review-history details {
+  background: var(--sysml-subtle);
+  padding: 10px 12px;
+  border-radius: var(--sysml-control-radius);
+}
+.flexo-review-history summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.flexo-review-history time {
+  display: block;
+  color: var(--sysml-muted);
+  font-weight: 400;
+  margin-left: 14px;
+}
+.flexo-review-history dl {
+  margin-top: 8px;
+  border-top: 1px solid var(--sysml-border);
+}
+.flexo-review-history dl > div {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+.flexo-review-history dt {
+  color: var(--sysml-muted);
+}
+.flexo-review-history code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.flexo-history-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 540px) {
+  .flexo-review-history dl > div {
+    display: block;
+  }
+}
 .flexo-proposal-preview {
   background: var(--sysml-subtle);
   border-radius: var(--sysml-control-radius);

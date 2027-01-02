@@ -1,3 +1,4 @@
+import { FlexoReviewHistory } from './FlexoReviewHistory';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '$lib/ui/primitives/button';
 import {
@@ -41,6 +42,7 @@ export function FlexoLibraryProposals({ snapshot, invalidate, onUse }: Props) {
   }
   return (
     <section className="flexo-library-proposals" aria-label="Library proposals">
+      <FlexoReviewHistory key={snapshot.commit} snapshot={snapshot} />
       <Button
         type="button"
         variant="outline"
@@ -108,6 +110,12 @@ function ProposalPreview({
         </label>
       )}
       <dl aria-live="polite">
+        {current.author && (
+          <>
+            <dt>Proposed by</dt>
+            <dd>{current.author}</dd>
+          </>
+        )}
         <dt>Proposal</dt>
         <dd>
           <code>{current.id}</code>

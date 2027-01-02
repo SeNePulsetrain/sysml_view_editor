@@ -89,7 +89,7 @@ function verifiedProposal(
   };
 }
 
-function send(port, name, args, signal) {
+function send(port, name, args, signal, authorization) {
   const reading = name === 'library_state';
   const route = reading
     ? 'state?' + new URLSearchParams(args)
@@ -97,6 +97,7 @@ function send(port, name, args, signal) {
       ? 'propose'
       : 'rebase';
   const headers = { 'X-Flexo-Client': 'editor' };
+  if (authorization) headers.Authorization = authorization;
   if (!reading) {
     headers.Origin = 'http://127.0.0.1:' + port;
     headers['Content-Type'] = 'application/json';
@@ -150,10 +151,24 @@ function failure(status) {
   return 'Could not verify the local gateway response. Check the library state and pending proposals before another attempt.';
 }
 
-export async function serveProposalMcp(args, input, output, port = 4182) {
+export async function serveProposalMcp(
+  args,
+  input,
+  output,
+  port = 4182,
+  account,
+) {
   if (!pair.Check(args) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error();
   const [project, branch] = args;
+  if (
+    account !== undefined &&
+    !/^[a-z][a-z0-9_-]{0,47}:[A-Za-z0-9_-]{43}$/.test(account)
+  )
+    throw new Error('Invalid proposal account.');
+  const authorization = account
+    ? 'Basic ' + Buffer.from(account).toString('base64')
+    : undefined;
   return serveStdio(
     {
       serverName: 'flexo-library-proposals',
@@ -171,7 +186,7 @@ export async function serveProposalMcp(args, input, output, port = 4182) {
         const ids = { project, branch, ...params };
         let response;
         try {
-          response = await send(port, name, ids, signal);
+          response = await send(port, name, ids, signal, authorization);
           const data = await readJson(response);
           return name === 'library_state'
             ? verifiedState(data, ids)
@@ -190,7 +205,13 @@ export async function serveProposalMcp(args, input, output, port = 4182) {
 
 if (import.meta.main) {
   try {
-    await serveProposalMcp(process.argv.slice(2));
+    await serveProposalMcp(
+      process.argv.slice(2),
+      undefined,
+      undefined,
+      4182,
+      process.env.FLEXO_PROPOSAL_ACCOUNT,
+    );
   } catch {
     console.error(
       'Use node scripts/flexo-proposal-mcp.mjs <project-uuid> <branch-uuid> with the local proposal gateway on port 4182.',

@@ -392,6 +392,16 @@ function LibraryUpdate({
                 {snapshot.branchName}. Your local work stays unchanged.
               </p>
               <dl>
+                {review.identity && (
+                  <>
+                    <dt>Proposed by</dt>
+                    <dd>{review.identity.author}</dd>
+                    <dt>Proposal</dt>
+                    <dd>
+                      <code>{review.identity.proposal}</code>
+                    </dd>
+                  </>
+                )}
                 <dt>Base</dt>
                 <dd>
                   <code>{review.target.base}</code>

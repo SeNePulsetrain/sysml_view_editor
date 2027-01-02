@@ -70,6 +70,7 @@ function comparison(extra = false) {
 
 type Updates = {
   dark?: boolean;
+  history?: (route: Route) => Promise<void>;
   proposals?: (route: Route) => Promise<void>;
   review: (route: Route) => Promise<void>;
   cancel?: (route: Route) => Promise<void>;
@@ -92,7 +93,10 @@ async function open(
       response,
       body: (await response.text()).replace(
         '<head>',
-        '<head><meta name="flexo-gateway" content="enabled">',
+        '<head><meta name="flexo-gateway" content="enabled">' +
+          (updates?.history
+            ? '<meta name="flexo-team" content="enabled">'
+            : ''),
       ),
     });
   });
@@ -134,6 +138,8 @@ async function open(
     expect(request.method()).toBe('GET');
     if (path === proposalsPath && updates?.proposals)
       return updates.proposals(route);
+    if (path === '/flexo-api/library/audit' && updates?.history)
+      return updates.history(route);
     if (path === projects)
       return route.fulfill({ json: [{ id: project, name: 'Drawing' }] });
     if (path === branches)
@@ -1204,3 +1210,79 @@ test('do not offer confirmation when detailed views disagree with the impact sum
   await expect(button('Reload branch')).toBeFocused();
   expect(posts).toEqual([reviewCall]);
 });
+
+for (const width of [1440, 390]) {
+  test(
+    'reviewer reads attributed history without submitting a change at ' +
+      width +
+      'px',
+    async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const event = {
+        ...change,
+        seq: 2,
+        actor: 'bob',
+        action: 'saved',
+        proposal: id(200),
+        related: receipt.commit,
+        time: 1700000000000,
+      };
+      const identity = { author: 'alice', proposal: event.proposal };
+      const queries: string[] = [];
+      const { picker, button, posts, review, confirm } = await simulate(page, {
+        dark: width === 390,
+        review: (route) =>
+          route.fulfill({
+            json: { ...approved, identity, details: libraryDetails },
+          }),
+        history: (route) => {
+          const url = new URL(route.request().url());
+          queries.push(url.search);
+          const row =
+            queries.length === 1
+              ? event
+              : queries.length === 2
+                ? {
+                    ...event,
+                    seq: 1,
+                    actor: 'alice',
+                    action: 'proposed',
+                    related: null,
+                  }
+                : { ...event, project: id(788) };
+          return route.fulfill({ json: [row] });
+        },
+      });
+      const panel = picker.getByRole('region', {
+        name: 'Branch review history',
+      });
+      expect(queries).toEqual([]);
+      await button('Review history').click();
+      const latest = panel.getByText(/bob · saved/);
+      await latest.focus();
+      await page.keyboard.press('Enter');
+      await expect(
+        panel.getByText(receipt.commit, { exact: true }),
+      ).toBeVisible();
+      expect(
+        await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      await panel.screenshot({ path: testInfo.outputPath('team-history.png') });
+      await button('Earlier events').click();
+      await expect(panel.getByText(/alice · proposed/)).toBeVisible();
+      await button('Latest events').click();
+      await expect(panel.getByRole('alert')).toContainText('Could not verify');
+      await expect(panel.getByText(/alice · proposed/)).toHaveCount(0);
+      expect(queries).toEqual(['?before=0', '?before=2', '?before=0']);
+      expect(posts).toEqual([]);
+      await review.click();
+      await expect(confirm).toBeEnabled();
+      const approval = picker.getByRole('region', { name: 'Library update' });
+      await expect(approval.getByText('alice', { exact: true })).toBeVisible();
+      await expect(
+        approval.getByText(identity.proposal, { exact: true }),
+      ).toBeVisible();
+      expect(posts).toEqual([reviewCall]);
+    },
+  );
+}

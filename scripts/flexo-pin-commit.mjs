@@ -211,9 +211,30 @@ async function reconcile(plan, description) {
   }
 }
 
-async function publish(plan) {
+// Reconstruct the expected mutation exclusively from the reviewed parent.
+// A restarted team launcher can verify a completed send but cannot resend.
+export async function recoverPin(options, ids, { usage, tag, marker }) {
+  const plan = settings(options, ids);
+  const { project, base, library, from, to } = plan;
+  canonical(marker);
+  check(typeof tag === 'string' && tag.length > 0);
+  const read = { ...plan.options, signal: AbortSignal.timeout(45000) };
+  await commitInfo(read, project, base);
+  const before = await readCommit(read, project, base);
+  const expected = expectedChange(before, library, from, to);
+  check(usage === expected.usage);
+  return reconcile(
+    { ...plan, ...expected, tag, text: before.text },
+    saveDescription(marker),
+  );
+}
+
+const saveDescription = (marker) =>
+  'Select a library version [save ' + canonical(marker) + ']';
+
+async function publish(plan, marker) {
   const { project, branch, library, to, usage, tag } = plan;
-  const description = 'Select a library version [save ' + randomUUID() + ']';
+  const description = saveDescription(marker);
   const body = JSON.stringify({
     '@type': 'Commit',
     description,
@@ -272,7 +293,7 @@ export function preparePin(options, ids) {
     await commitInfo(read, library, to);
     const tag = await version(read, project, branch, base);
     let consumed = false;
-    async function save() {
+    async function save(marker = randomUUID()) {
       if (consumed) throw stale();
       consumed = true;
       await beforeWrite(async () => {
@@ -280,7 +301,10 @@ export function preparePin(options, ids) {
         if ((await version(read, project, branch, base)) !== tag) throw stale();
         read.signal?.throwIfAborted();
       });
-      return publish({ ...plan, usage, tag, text: before.text, expected });
+      return publish(
+        { ...plan, usage, tag, text: before.text, expected },
+        marker,
+      );
     }
     return Object.freeze({ usage, tag, save });
   });

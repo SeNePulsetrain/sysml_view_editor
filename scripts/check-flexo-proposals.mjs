@@ -1,5 +1,5 @@
 // Disposable exercise only. The caller creates both test projects and the
-// service configuration. The two subprocesses never inherit credentials.
+// service configuration. The two subprocesses never inherit Flexo credentials.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -8,20 +8,20 @@ import { chromium } from '@playwright/test';
 import { createFlexoServer } from './serve-flexo.mjs';
 import { readCommit, readCommitInfo } from './flexo-reader.mjs';
 
-function connect({ project, branch }, port) {
+export function connect({ project, branch }, port, account) {
   const child = spawn(
     process.execPath,
     [
       '--input-type=module',
       '-e',
-      "import {serveProposalMcp} from './scripts/flexo-proposal-mcp.mjs'; await serveProposalMcp(process.argv.slice(1,3),process.stdin,process.stdout,Number(process.argv[3]));",
+      "import {serveProposalMcp} from './scripts/flexo-proposal-mcp.mjs'; await serveProposalMcp(process.argv.slice(1,3),process.stdin,process.stdout,Number(process.argv[3]),process.env.FLEXO_PROPOSAL_ACCOUNT);",
       project,
       branch,
       String(port),
     ],
     {
       cwd: new URL('../', import.meta.url),
-      env: {},
+      env: account ? { FLEXO_PROPOSAL_ACCOUNT: account } : {},
       timeout: 1_500_000,
       windowsHide: true,
     },
@@ -102,7 +102,12 @@ async function confirmNormally(page, origin, button) {
   return reply.json();
 }
 
-async function approve(origin, request, consumer, { id, undo = false }) {
+export async function approve(
+  origin,
+  request,
+  consumer,
+  { id, undo = false, httpCredentials, author, single = false },
+) {
   const browser = await chromium.launch({
     env: Object.fromEntries(
       Object.entries(process.env).filter(
@@ -111,7 +116,7 @@ async function approve(origin, request, consumer, { id, undo = false }) {
     ),
   });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ httpCredentials });
     page.setDefaultTimeout(180_000);
     const posts = [];
     page.on('request', (req) => {
@@ -130,9 +135,10 @@ async function approve(origin, request, consumer, { id, undo = false }) {
     await dlg.getByText('1 pinned library', { exact: true }).click();
     await button('Load proposals').click();
     const inbox = dlg.getByRole('region', { name: 'Library proposals' });
-    if (!undo)
+    if (!undo && !single)
       await inbox.getByRole('combobox', { name: 'Proposal' }).selectOption(id);
     await inbox.getByText(id, { exact: true }).waitFor();
+    if (author) await inbox.getByText(author, { exact: true }).waitFor();
     await button('Use proposal').click();
     assert.equal(
       await dlg
@@ -145,6 +151,11 @@ async function approve(origin, request, consumer, { id, undo = false }) {
     await button('Review library update').click();
     const confirm = button('Confirm library update');
     await confirm.waitFor();
+    if (author)
+      await dlg
+        .getByRole('region', { name: 'Library update' })
+        .getByText(author, { exact: true })
+        .waitFor();
     await dlg
       .getByRole('region', { name: 'Library impact' })
       .getByText('Shapes::Triangle', { exact: true })
@@ -163,7 +174,13 @@ async function approve(origin, request, consumer, { id, undo = false }) {
       expected.map((a) => origin + '/flexo-api/library/' + a),
     );
     if (undo) assert.ok(posts[1].postData() === posts[2].postData());
-    assert.ok(posts.every((p) => !p.headers().authorization));
+    assert.ok(
+      posts.every(
+        (p) =>
+          !p.headers().authorization ||
+          (httpCredentials && p.headers().authorization.startsWith('Basic ')),
+      ),
+    );
     return commit;
   } finally {
     await browser.close();

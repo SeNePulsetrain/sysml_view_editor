@@ -1,7 +1,7 @@
 import Type from 'typebox';
 import { validator } from '$lib/contracts/validation';
 import { checkImpact } from '$lib/workspace/project/proposal-impact';
-import type { FlexoSnapshot } from './flexo-client';
+import { flexoCredentials, type FlexoSnapshot } from './flexo-client';
 
 const uuid = Type.String({
   pattern: '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$',
@@ -11,6 +11,7 @@ const closed = { additionalProperties: false };
 const proposal = Type.Object(
   {
     id: uuid,
+    author: Type.Optional(Type.String({ pattern: '^[a-z][a-z0-9_-]{0,47}$' })),
     library: uuid,
     from: uuid,
     to: uuid,
@@ -58,7 +59,7 @@ export async function loadProposals(
     method: 'GET',
     mode: 'same-origin',
     headers: { 'X-Flexo-Client': 'editor' },
-    credentials: 'omit',
+    credentials: flexoCredentials(),
     cache: 'no-store',
     redirect: 'error',
     signal,

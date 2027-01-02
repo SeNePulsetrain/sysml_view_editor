@@ -113,7 +113,7 @@ node scripts/flexo-proposal-mcp.mjs PROJECT BRANCH
 - If the branch advances, call `rebase_library_proposal` with the original `id`, old base as `previous`, new `base` and unchanged `library`, `from` and `to`. The gateway checks up to eight predecessor links. It rejects a replaced or changed binding even when a later commit restored the old pin. A successful transfer checks the new model again and supplies a proposal for that head. No approval transfers.
 - In the browser select **Load proposals** under the pinned libraries, choose a proposal and select **Use proposal**. This fills the candidate and clears any previous comparison. Compare, review and explicitly confirm as above. Reload the branch after saving. To undo, propose the old commit against the new head and review that change separately.
 
-The proposal adapter has no confirm tool. The gateway holds up to 16 proposals per head and 64 in total, in memory for at most eight hours. Older heads can be evicted sooner. Restarting clears proposals, reviews and receipts. Other clients see only proposals for the current head. Local processes able to call the HTTP API directly share the launcher's authority. Isolate that API from untrusted clients.
+The proposal adapter has no confirm tool. The gateway holds up to 16 proposals per head and 64 in total, in memory for at most eight hours. Older heads can be evicted sooner. Restarting this single-user launcher clears proposals, reviews and receipts. For distinct accounts and a persistent review history use [team review](flexo-team.md). Other clients see only proposals for the current head. Local processes able to call the HTTP API directly share the launcher's authority. Isolate that API from untrusted clients.
 
 ### What the review checks
 

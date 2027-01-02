@@ -98,6 +98,7 @@ async function verified(plan, ids, signal) {
 // Tickets are process-local. Only the exact reviewed request may consume
 // one, and any attempt to write retires all competing reviews on this branch.
 export function pinReviews(scope, plan, now = () => performance.now()) {
+  const { team } = plan;
   const tickets = new Map();
   // A browser may lose a successful reply. Status has no path to save().
   // Keep only identifiers, never the source or the review contents.
@@ -108,11 +109,20 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
   let generation = 0;
   let checking = 0;
 
-  async function propose(ids, signal) {
+  async function propose(ids, signal, actor) {
     const initial = generation;
     const { usage, tag, report, details } = await verified(plan, ids, signal);
     if (blocked || busy || initial !== generation) throw stale();
     const ticket = randomUUID();
+    if (team) {
+      const identity = team.issue(actor, ticket, ids, {
+        usage,
+        tag,
+        report,
+        details,
+      });
+      return { ticket, usage, report, details, identity };
+    }
     const time = now();
     for (const [key, item] of tickets)
       if (item.expires <= time) tickets.delete(key);
@@ -148,20 +158,23 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
       if (value.expires <= now()) receipts.delete(key);
   }
 
-  async function status(ticket, ids) {
+  async function status(ticket, ids, actor) {
     if (pending?.ticket === ticket && isDeepStrictEqual(pending.ids, ids)) {
       if (pending.waiting) throw uncertain();
       pending.waiting = true;
       await pending.done.promise;
     }
+    if (team) return team.status(actor, ticket, ids);
     prune();
     const previous = receipts.get(ticket);
     if (!previous || !isDeepStrictEqual(previous.ids, ids)) throw uncertain();
     return { ...previous.receipt };
   }
 
-  async function apply({ ticket, ...change }, ids, signal) {
-    const previous = redeem(ticket, ids);
+  async function apply({ ticket, ...change }, ids, signal, actor) {
+    const previous = team
+      ? team.redeem(actor, ticket, ids, false)
+      : redeem(ticket, ids);
     tickets.clear();
     generation++;
     busy = true;
@@ -173,29 +186,38 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
         signal,
       );
       if (
-        previous.usage !== usage ||
-        previous.tag !== tag ||
-        !isDeepStrictEqual(previous.report, report) ||
-        !isDeepStrictEqual(previous.details, details)
+        !team &&
+        (previous.usage !== usage ||
+          previous.tag !== tag ||
+          !isDeepStrictEqual(previous.report, report) ||
+          !isDeepStrictEqual(previous.details, details))
       )
         throw stale();
       signal.throwIfAborted();
+      const marker = team?.begin(previous, { usage, tag, report, details });
       try {
-        const { commit } = await save();
+        const { commit } = await save(marker);
         if (!uuid.Check(commit) || commit === change.base) throw uncertain();
         const receipt = { ...change, usage, commit };
+        if (team) {
+          team.finish(previous, 'saved', commit);
+          return receipt;
+        }
         prune();
         if (receipts.size >= 16) receipts.delete(receipts.keys().next().value);
         receipts.set(ticket, { ids, receipt, expires: now() + 300_000 });
         return { ...receipt };
       } catch (error) {
         if (error instanceof DrawingError) {
+          if ([409, 412, 422].includes(error.status))
+            team?.finish(previous, 'rejected');
           if ([409, 412].includes(error.status)) throw stale();
           if (error.status === 422) throw declined();
         }
         // Fail closed after a missing or contradictory receipt. No new ticket
         // or subsequent POST in this process can race an unconfirmed commit.
         blocked = true;
+        team?.finish(previous, 'unknown');
         throw uncertain();
       }
     } finally {
@@ -205,9 +227,9 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
     }
   }
 
-  return async (action, body, client) => {
+  return async (action, body, client, actor) => {
     const ids = requestIds(action, body, scope);
-    if (action === 'status') return status(body.ticket, ids);
+    if (action === 'status') return status(body.ticket, ids, actor);
     if (blocked) throw uncertain();
     if (busy) throw stale();
     const signal = AbortSignal.any([client, AbortSignal.timeout(165_000)]);
@@ -220,16 +242,17 @@ export function pinReviews(scope, plan, now = () => performance.now()) {
         );
       checking++;
       try {
-        return await propose(ids, signal);
+        return await propose(ids, signal, actor);
       } finally {
         checking--;
       }
     }
     if (action === 'cancel') {
-      redeem(body.ticket, ids);
+      if (team) team.redeem(actor, body.ticket, ids, true);
+      else redeem(body.ticket, ids);
       return { cancelled: true };
     }
-    if (action === 'confirm') return apply(body, ids, signal);
+    if (action === 'confirm') return apply(body, ids, signal, actor);
     throw new DrawingError(400, 'Invalid library action.');
   };
 }

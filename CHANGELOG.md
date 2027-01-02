@@ -6,6 +6,9 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Separate proposal and review accounts on an optional local team gateway. Keep the decision history and verified receipts across restarts.
+- Check the reverse operation before approving a part or integer attribute edit. Preview a connection between two local parts with the toolkit. In the [isolated wiring lab](docs/flexo-model-changes.md#reconnect-a-part-in-the-disposable-wiring-lab), review and reverse an endpoint change on a new test project.
+- Improve measured overview layout issues while preserving positions outside the allowed selection.
 - Identify direct and indirect users of an exact library revision across explicitly selected Flexo branches.
 - Propose and recheck a pinned library change from separate local MCP clients. Review affected parts and views in the browser and recover verified receipts after a dropped reply without resending the commit.
 - Revoke a library review when the user explicitly cancels it. Keep the candidate and original documents independent during comparison.

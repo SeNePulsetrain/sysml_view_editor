@@ -121,16 +121,18 @@ export function libraryProposals(
   inspect,
   clock = () => performance.now(),
 ) {
-  const { pinTarget: scope } = config;
-  const entries = new Map();
+  const { pinTarget: scope, team } = config;
+  if (team) clock = team.clock;
+  const memory = new Map();
+  const records = () => (team ? team.entries() : memory);
   let active = 0;
-  function prune() {
+  function prune(entries) {
     const now = clock();
     for (const [key, item] of entries)
       if (item.expires <= now) entries.delete(key);
   }
-  function remember(ids, usage, impact) {
-    prune();
+  function remember(entries, ids, usage, impact) {
+    prune(entries);
     let count = 0;
     for (const [key, item] of entries) {
       if (isDeepStrictEqual(item.ids, ids) && item.usage === usage) {
@@ -166,9 +168,10 @@ export function libraryProposals(
       }));
       return { ...scope, base, pins };
     }
-    prune();
+    const entries = records();
+    prune(entries);
     const proposals = [];
-    for (const [id, { ids, usage, impact }] of entries) {
+    for (const [id, { ids, usage, impact, author }] of entries) {
       const [, , old, library, from, to] = ids;
       const pin = current.get(library);
       if (
@@ -178,6 +181,7 @@ export function libraryProposals(
       )
         proposals.push({
           id,
+          ...(author ? { author } : {}),
           library,
           from,
           to,
@@ -187,11 +191,11 @@ export function libraryProposals(
     return { ...scope, base, proposals };
   }
 
-  async function submit(settings, action, request) {
+  async function submit(settings, action, request, actor) {
     const ids = validate(scope, action, request);
     const [project, branch, base, library, from, to] = ids;
     const prior =
-      action === 'rebase' ? previousEntry(entries, request, clock()) : null;
+      action === 'rebase' ? previousEntry(records(), request, clock()) : null;
     await head(settings, scope, base);
     const pin = (await bindings(settings, project, base)).get(library);
     if (!pin || pin.usedCommit['@id'] !== from) throw stale();
@@ -204,12 +208,15 @@ export function libraryProposals(
     const { impact, report } = checkProposal(checked, ids);
     await head(settings, scope, base);
     settings.signal.throwIfAborted();
-    if (prior) previousEntry(entries, request, clock());
-    const id = remember(ids, usage, impact);
+    const store = (entries) => {
+      if (prior) previousEntry(entries, request, clock());
+      return remember(entries, ids, usage, impact);
+    };
+    const id = team ? team.record(actor, request.id, store) : store(memory);
     return { project, branch, base, id, library, from, to, report, impact };
   }
 
-  return async (action, body, signal) => {
+  return async (action, body, signal, actor) => {
     if (active >= 2) throw busy();
     const settings = {
       ...config,
@@ -221,7 +228,7 @@ export function libraryProposals(
       if (action === 'state' || action === 'proposals')
         return await list(settings, action);
       if (action === 'propose' || action === 'rebase')
-        return await submit(settings, action, body);
+        return await submit(settings, action, body, actor);
       throw new DrawingError(400, 'Invalid library action.');
     } catch (error) {
       if (error instanceof DrawingError) throw error;

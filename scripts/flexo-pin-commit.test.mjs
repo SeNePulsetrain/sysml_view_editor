@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { BranchBusyError, DrawingError } from './flexo-errors.mjs';
-import { PinOutcomeUnknown, preparePin } from './flexo-pin-commit.mjs';
+import {
+  PinOutcomeUnknown,
+  preparePin,
+  recoverPin,
+} from './flexo-pin-commit.mjs';
 
 const ids = Array.from({ length: 6 }, () => randomUUID());
 const [project, branch, base, library, from, to] = ids;
@@ -98,6 +102,11 @@ function fixture(t) {
         owningProject: ref(owner),
         ...extra,
       });
+    }
+    if (after && pathname === route + '/commits/' + base + '/elements') {
+      return init.headers.Accept === 'text/plain'
+        ? new Response(source)
+        : Response.json([unchanged, pin(from)]);
     }
     if (pathname === route + '/commits/' + commit + '/elements') {
       if (init.headers.Accept === 'text/plain')
@@ -356,4 +365,24 @@ test('loss, ambiguous receipts and post-write drift have an uncertain outcome an
     await assert.rejects(prepared.save());
     assert.equal(s.posts.length, 1);
   }
+});
+
+test('restart recovery accepts only a matching marker, parent, exact element delta and tag change', async (t) => {
+  const state = fixture(t);
+  const marker = randomUUID();
+  const plan = await preparePin(state.options, ids);
+  await plan.save(marker);
+  const evidence = { marker, usage, tag };
+  const restore = (extra) =>
+    recoverPin(state.options, ids, { ...evidence, ...extra });
+  assert.deepEqual(await restore({}), { commit: saved });
+  await assert.rejects(restore({ marker: randomUUID() }));
+  await assert.rejects(restore({ tag: '"branch:2"' }));
+  await assert.rejects(restore({ usage: randomUUID() }));
+  state.info = { previousCommit: ref(randomUUID()) };
+  await assert.rejects(restore({}));
+  state.info = {};
+  state.after = [pin(to)];
+  await assert.rejects(restore({}));
+  assert.equal(state.posts.length, 1);
 });

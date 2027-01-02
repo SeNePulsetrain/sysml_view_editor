@@ -2,7 +2,7 @@ import { checkImpactDetails } from '$lib/workspace/project/proposal-impact';
 import Type from 'typebox';
 import { Equal } from 'typebox/value';
 import { validator } from '$lib/contracts/validation';
-import type { FlexoSnapshot } from './flexo-client';
+import { flexoCredentials, type FlexoSnapshot } from './flexo-client';
 import { readUsageReport } from '$lib/workspace/project/usage-report';
 import { readProjectRevision } from '$lib/workspace/project/project-usage';
 
@@ -40,7 +40,7 @@ export async function previewLibrary(
         request.slice(2).join('/'),
       {
         headers: { 'X-Flexo-Client': 'editor' },
-        credentials: 'omit',
+        credentials: flexoCredentials(),
         cache: 'no-store',
         redirect: 'error',
         signal,
@@ -68,6 +68,15 @@ const readReview = validator(
   Type.Object(
     {
       ticket: uuid,
+      identity: Type.Optional(
+        Type.Object(
+          {
+            author: Type.String({ pattern: '^[a-z][a-z0-9_-]{0,47}$' }),
+            proposal: uuid,
+          },
+          closed,
+        ),
+      ),
       usage: uuid,
       report: Type.Unknown(),
       details: Type.Optional(Type.Unknown()),
@@ -146,7 +155,7 @@ async function post(
   const response = await fetch('/flexo-api/library/' + operation, {
     method: 'POST',
     mode: 'same-origin',
-    credentials: 'omit',
+    credentials: flexoCredentials(),
     cache: 'no-store',
     redirect: 'error',
     headers: { 'X-Flexo-Client': 'editor', 'Content-Type': 'application/json' },
@@ -186,6 +195,11 @@ export async function reviewLibrary(
   } = report.preview;
   const target = { project, branch, base, library, from, to };
   const review = readReview(await post('review', target, signal));
+  if (
+    flexoCredentials() === 'same-origin' &&
+    (!review.identity || !review.details)
+  )
+    throw new Error();
   const checked = readUsageReport(review.report, [
     project,
     branch,
@@ -199,6 +213,7 @@ export async function reviewLibrary(
     snapshot,
     target,
     ticket: review.ticket,
+    identity: review.identity,
     details:
       review.details === undefined
         ? undefined

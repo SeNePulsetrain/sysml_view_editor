@@ -340,6 +340,14 @@ async function exercise(mode) {
   );
   if (mode === '--consumers')
     return verifyConsumers(existing, library, original, consumer, first);
+  if (mode === '--team') {
+    const { checkTeam } = await import('./check-flexo-team.mjs');
+    return checkTeam(config, consumer, library, {
+      base: first,
+      from: original,
+      usage: id,
+    });
+  }
   const { project, branch } = consumer;
   const checkout = () => checkoutWithLibraries(config, project, branch);
   const current = await checkout();
@@ -457,11 +465,12 @@ if (import.meta.main) {
       '--race --review-update',
       '--race --proposals',
       '--consumers',
+      '--team',
     ].includes(mode) ||
     args.some((value) => !value || value.includes(' '))
   ) {
     console.error(
-      'Requires a disposable Flexo stack, FLEXO_URL, FLEXO_TOKEN and --create-synthetic-projects [--consumers | --race [--review-update|--proposals]].',
+      'Requires a disposable Flexo stack, FLEXO_URL, FLEXO_TOKEN and --create-synthetic-projects [--team | --consumers | --race [--review-update|--proposals]].',
     );
     process.exitCode = 1;
   } else {
