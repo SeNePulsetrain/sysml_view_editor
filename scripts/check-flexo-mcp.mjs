@@ -7,7 +7,7 @@ import { sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { launchDrawing, createDrawing } from './serve-drawing.mjs';
-import { localConverter } from './flexo-convert.mjs';
+import { configuredConverter } from './flexo-convert.mjs';
 import { checkout, readCommitInfo } from './flexo-reader.mjs';
 import { checkpoint } from './flexo-checkpoint.mjs';
 import { inspectImport } from '../src/lib/workbench/entry/import-source.ts';
@@ -405,6 +405,55 @@ async function checkRestart(
   );
 }
 
+async function reversible(a, b, base) {
+  const rename = await a('review_change', {
+    base,
+    kind: 'rename',
+    owner: 'Greenhouse',
+    name: 'leaf',
+    value: 'sprout',
+    requireReversible: true,
+  });
+  assert.equal(rename.requireReversible, true);
+  const first = await a('commit_change', confirm(rename));
+  assert.equal(first.reversal.element, rename.element);
+  const amount = await b('review_change', {
+    ...draft(first.commit, 'width', { expected: '8', delta: '+2' }),
+    requireReversible: true,
+  });
+  const second = await b('commit_change', confirm(amount));
+  assert.equal(second.reversal.element, amount.element);
+  assert.notEqual(first.reversal.element, second.reversal.element);
+  console.log(
+    'PASS part rename and attribute change have distinct verified inverses',
+  );
+  const revert = await b('review_proposal', {
+    proposal: first.reversal,
+    onto: second.commit,
+  });
+  assert.equal(revert.rebasedAcross, 1);
+  assert.equal(revert.after, source.text.replace('width = 8', 'width = 10'));
+  const third = await b('commit_change', confirm(revert));
+  const undo = await a('review_proposal', {
+    proposal: second.reversal,
+    onto: third.commit,
+  });
+  assert.equal(undo.after, source.text);
+  const restored = await a('commit_change', confirm(undo));
+  assert.equal(restored.text, source.text);
+  const delta = await b('compare_model', { from: base, base: restored.commit });
+  assert.deepEqual(
+    delta.changes.map((step) => step.commit),
+    [first.commit, second.commit, third.commit, restored.commit],
+  );
+  assert.equal(delta.netChanges.length, 2);
+  assert.ok(delta.netChanges.every((item) => item.status === 'restored'));
+  console.log(
+    'PASS separate compensations preserve independent edits and restore both targets',
+  );
+  return restored;
+}
+
 async function run(flag) {
   const editor = flag === '--with-editor';
   const proposals = flag === '--with-proposals';
@@ -420,7 +469,7 @@ async function run(flag) {
     structure: true,
     imports: true,
     size: 10,
-    converter: localConverter,
+    converter: configuredConverter(),
     library: { directory, original: { load: async () => undefined } },
     ...(views ? { viewDirectory: new URL('layouts/', directory) } : {}),
   };
@@ -448,6 +497,8 @@ async function run(flag) {
         commit,
         journal,
       ));
+    } else if (flag === '--with-reversible') {
+      latest = await reversible(a, b, commit);
     } else if (editor) {
       const { mixedSessions } = await import('./check-flexo-mcp-editor.mjs');
       latest = await mixedSessions(port, a, b, commit);
@@ -458,16 +509,24 @@ async function run(flag) {
     assert.equal(saves, proposals ? 7 : editor ? 5 : 4);
     const readback = await checkout(config, project, branch);
     assert.equal(readback.commit, latest.commit);
-    assert.ok(
-      proposals
-        ? readback.text.includes('width = 8;') &&
-            readback.text.includes('height = 16;')
-        : editor
-          ? readback.text.includes('width = 10;') &&
-            readback.text.includes('height = 11;')
-          : readback.text.includes('width = 11;') &&
-            readback.text.includes('height = 13;'),
-    );
+    if (flag === '--with-reversible') {
+      const reference = config.converter.preserveQualification
+        ? 'Clover::Leaf'
+        : 'Leaf';
+      assert.ok(readback.text.includes('part leaf : ' + reference + ';'));
+      assert.ok(readback.text.includes('width = 8;'));
+      assert.ok(readback.text.includes('height = 11;'));
+    } else
+      assert.ok(
+        proposals
+          ? readback.text.includes('width = 8;') &&
+              readback.text.includes('height = 16;')
+          : editor
+            ? readback.text.includes('width = 10;') &&
+              readback.text.includes('height = 11;')
+            : readback.text.includes('width = 11;') &&
+              readback.text.includes('height = 13;'),
+      );
     if (restart) await checkRestart(config, readback, restart);
     assert.equal((await journal.load()).editable, latest.text);
     assert.equal(await journal.pendingChange(), undefined);
@@ -488,10 +547,15 @@ if (import.meta.main) {
     create !== '--create-synthetic-project' ||
     extra.length ||
     (flag !== undefined &&
-      !['--enable-views', '--with-editor', '--with-proposals'].includes(flag))
+      ![
+        '--enable-views',
+        '--with-editor',
+        '--with-proposals',
+        '--with-reversible',
+      ].includes(flag))
   ) {
     console.error(
-      'Requires the isolated Flexo lab, FLEXO_TOKEN and --create-synthetic-project [--enable-views|--with-editor|--with-proposals].',
+      'Requires the isolated Flexo lab, FLEXO_TOKEN and --create-synthetic-project [--enable-views|--with-editor|--with-proposals|--with-reversible].',
     );
     process.exitCode = 1;
   } else {

@@ -197,7 +197,13 @@ export async function projection(text, originals, project, scoped, converter) {
     verifyTyping(elements, map, usage, prefix + member.type);
     const line = usage['sysx:sourceLine'] - 1;
     assert.equal(lines[line] + '\n', usage['sysx:sourceText']);
-    lines[line] = '        part ' + member.name + ' : ' + member.type;
+    // Native conversion preserves type spelling on unchanged declarations.
+    // Identity-annotated renames are regenerated with the short type.
+    const type =
+      converter.preserveQualification && member.name === originals[index]
+        ? member.reference
+        : member.type;
+    lines[line] = '        part ' + member.name + ' : ' + type;
     if (member.name === originals[index]) lines[line] += ';';
     else {
       assert.ok(scoped, 'Renamed members require a project scope');

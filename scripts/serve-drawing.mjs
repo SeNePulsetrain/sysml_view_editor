@@ -21,8 +21,9 @@ import {
   prepareStructure,
   verifyStructureBase,
   verifyStructureChange,
+  verifyReversal,
 } from './flexo-structure.mjs';
-import { localConverter } from './flexo-convert.mjs';
+import { configuredConverter } from './flexo-convert.mjs';
 import {
   importSession,
   inspectSeed,
@@ -76,6 +77,20 @@ function reviewFields(plan) {
   };
 }
 
+function reviewRequest(body, { project, branch, commit }) {
+  const reversible = body?.reversal === 'required';
+  const fields = ['project', 'branch', 'commit', 'text'];
+  if (reversible) fields.push('reversal');
+  if (
+    !matches(body, fields) ||
+    body.project !== project ||
+    body.branch !== branch ||
+    body.commit !== commit
+  )
+    throw conflict();
+  return reversible;
+}
+
 // Only server-produced changes cross this boundary. The browser never supplies a
 // graph, destination or conditional header when confirming a reviewed change.
 export function drawingSession(
@@ -125,20 +140,19 @@ export function drawingSession(
   }
   async function inspect(body, issueTicket) {
     ready();
-    const { commit } = before;
-    if (
-      !matches(body, ['project', 'branch', 'commit', 'text']) ||
-      body.project !== project ||
-      body.branch !== branch ||
-      body.commit !== commit
-    )
-      throw conflict();
-    const plan = await prepare(before, body.text).catch(() => {
+    const base = before;
+    const { commit } = base;
+    const reversible = reviewRequest(body, base);
+    let plan;
+    try {
+      plan = await prepare(base, body.text);
+      if (reversible) await resolution.verifyReversal(base, plan);
+    } catch {
       throw new DrawingError(
         422,
         'Could not verify this change. Check the name and apply one supported edit at a time.',
       );
-    });
+    }
     ready();
     if (before.commit !== commit) throw conflict();
     const ticket = issueTicket ? register(plan, commit) : undefined;
@@ -148,6 +162,7 @@ export function drawingSession(
       branch,
       commit,
       ...reviewFields(plan),
+      ...(reversible ? { reversible: true } : {}),
     };
   }
   // A proposal from a preview client must not evict a writer's review.
@@ -579,6 +594,11 @@ async function resumeDrawing(config, request, saved) {
   return { target, base, before, seed: saved.seed, saved };
 }
 
+// Synthetic exercises can only request a fresh guarded target.
+export function createExerciseTarget(config) {
+  return newProject(api(config));
+}
+
 export function createDrawing(config) {
   return openDrawing(config);
 }
@@ -647,6 +667,8 @@ async function openDrawing(config, initialText, plan) {
               assert.equal(base.tag, version.tag);
               await verifyStableBranch(target, version);
             },
+            verifyReversal: (head, plan) =>
+              verifyReversal(head, plan, config.converter),
             history: (head, signal, page) =>
               readHistory(saved, head, signal, page),
           }
@@ -805,7 +827,9 @@ if (import.meta.main) {
     journal:
       process.env.FLEXO_DRAWING_CONTINUE === '1' ? checkpoint() : undefined,
     converter:
-      process.env.FLEXO_DRAWING_CONVERT === '1' ? localConverter : undefined,
+      process.env.FLEXO_DRAWING_CONVERT === '1'
+        ? configuredConverter()
+        : undefined,
   };
   try {
     await launchDrawing(config);

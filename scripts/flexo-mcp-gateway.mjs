@@ -203,15 +203,23 @@ export function gateway(alias, port = 4181, access = 'read') {
     return send(path + '/' + version, signal);
   }
 
-  async function inspect(base, text, edit, signal, preview, target) {
+  async function inspect(base, text, edit, signal, preview, checks) {
+    const { target, requireReversible } = checks;
     const { project, branch, commit } = base;
     const result = await send(preview ? '/preview' : '/review', signal, {
       project,
       branch,
       commit,
       text,
+      ...(requireReversible ? { reversal: 'required' } : {}),
     });
-    const expected = { project, branch, commit, ...edit };
+    const expected = {
+      project,
+      branch,
+      commit,
+      ...edit,
+      ...(requireReversible ? { reversible: true } : {}),
+    };
     requireLab(
       (preview
         ? result && !Object.hasOwn(result, 'ticket')
@@ -232,12 +240,13 @@ export function gateway(alias, port = 4181, access = 'read') {
     text,
     edit,
     signal,
-    { target, proposal, previewOnly = false } = {},
+    { target, proposal, previewOnly = false, requireReversible = false } = {},
   ) {
+    const checks = { target, requireReversible };
     // Check an untrusted target before reserving a shared ticket. The
     // ticketed review must independently verify the same base and element.
     if (proposal && target && access === 'write') {
-      await inspect(base, text, edit, signal, true, target);
+      await inspect(base, text, edit, signal, true, checks);
       signal.throwIfAborted();
     }
     return inspect(
@@ -246,7 +255,7 @@ export function gateway(alias, port = 4181, access = 'read') {
       edit,
       signal,
       access === 'preview' || previewOnly,
-      target,
+      checks,
     );
   }
 

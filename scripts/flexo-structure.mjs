@@ -204,6 +204,40 @@ export async function prepareStructure(before, text, converter) {
   };
 }
 
+// Exercise the real inverse against the projected candidate before issuing
+// a ticket. This projection stays local. Only the forward plan is submitted.
+export async function verifyReversal(before, plan, converter) {
+  const text = editableSource(before);
+  const inverse = structureChange(plan.text, text);
+  assert.equal(inverse?.kind, plan.kind);
+  assert.ok(inverse && inverse.oldName !== null && plan.oldName !== null);
+  const { elements, notation } = plan.expected;
+  const candidate = {
+    ...before,
+    editable: plan.text,
+    originalNames: plan.originals,
+    elements,
+    count: elements.length,
+    text: notation,
+  };
+  const reverse = await prepareStructure(candidate, text, converter);
+  assert.equal(reverse.element, plan.element);
+  verifyRestoredElements(before, reverse.expected.elements, plan.kind);
+}
+
+export function verifyRestoredElements(before, restored, kind) {
+  const original = structuredClone(before.elements);
+  const root = packageRoot(original);
+  // A first rename permanently scopes the package to this project, even
+  // if the member later regains its original spelling.
+  if (kind === 'rename' && !Object.hasOwn(root, 'sysx:projectId'))
+    root['sysx:projectId'] = uuid(before.project);
+  assert.ok(
+    isDeepStrictEqual(idMap(original), idMap(restored)),
+    'Unexpected inverse graph',
+  );
+}
+
 export async function verifyStructureChange(before, plan, after) {
   assert.ok(
     after.project === before.project &&

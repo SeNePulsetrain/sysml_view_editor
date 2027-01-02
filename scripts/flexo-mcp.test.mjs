@@ -85,6 +85,7 @@ async function fixture(t, members = element) {
     head: { project, branch, commit: base, text: source },
     posts: [],
     published: 0,
+    reversals: 0,
   };
   const session = drawingSession(
     state.head,
@@ -113,6 +114,15 @@ async function fixture(t, members = element) {
           members[edit.oldName ?? edit.newName] ??
           randomUUID(),
       };
+    },
+    {
+      history: () => history(),
+      async verifyReversal(before, plan) {
+        assert.ok(!state.invalidUndo);
+        assert.equal(before.commit, state.head.commit);
+        assert.ok(structureChange(plan.text, before.text));
+        state.reversals++;
+      },
     },
   );
   async function publish(data, res) {
@@ -215,6 +225,165 @@ const edit = (base, name, value) => ({
   value,
 });
 const confirm = ({ review, base }) => ({ review, base, confirm: true });
+
+test('connection previews accept only direct sibling parts on the reviewed base and never request a ticket', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call, rpc } = stdio(t, port, false, false, true);
+  const args = { base, owner: 'Plot', name: 'wire', from: 'a', to: 'width' };
+  const listing = await rpc('tools/list', { _meta: modern });
+  const tool = listing.result.tools.find(
+    (item) => item.name === 'preview_connection',
+  );
+  assert.equal(tool.annotations.readOnlyHint, true);
+  for (const fields of [
+    {},
+    { to: 'a' },
+    { name: 'a' },
+    { owner: 'Tree' },
+    { to: 'unknown' },
+  ])
+    await call('preview_connection', { ...args, ...fields }, /distinct/);
+  await call('preview_connection', { ...args, base: randomUUID() }, /branch/);
+  for (const input of [
+    { ...args, text: source },
+    { ...args, from: 'a.b' },
+  ]) {
+    const reply = await rpc('tools/call', {
+      name: 'preview_connection',
+      arguments: input,
+      _meta: modern,
+    });
+    assert.equal(reply.error.code, -32602);
+  }
+  assert.deepEqual(state.posts, []);
+});
+
+test('require an inverse before approval and hand off only a verified reversal across clients', async (t) => {
+  const { port, state } = await fixture(t);
+  const writer = stdio(t, port, true);
+  const peer = stdio(t, port, true);
+  const preview = stdio(t, port, false, false, true);
+  const options = { ...edit(base, 'width', '9'), requireReversible: true };
+  const draft = await preview.call('review_change', options);
+  assert.equal(draft.proposal.requireReversible, true);
+  assert.equal(state.ticket, undefined);
+  const reviewed = await writer.call('review_proposal', {
+    proposal: draft.proposal,
+    onto: base,
+  });
+  assert.equal(reviewed.requireReversible, true);
+  assert.equal(state.reversals, 3);
+  assert.equal(state.published, 0);
+  const saved = await writer.call('commit_change', confirm(reviewed));
+  assert.deepEqual(saved.reversal, {
+    project,
+    branch,
+    base: saved.commit,
+    kind: 'revert',
+    commit: saved.commit,
+    element: element.width,
+  });
+  const later = await peer.call(
+    'review_change',
+    edit(saved.commit, 'height', '12'),
+  );
+  const next = await peer.call('commit_change', confirm(later));
+  const undo = await peer.call('review_proposal', {
+    proposal: saved.reversal,
+    onto: next.commit,
+  });
+  assert.equal(undo.rebasedAcross, 1);
+  assert.equal(undo.after, source.replace('height = 11', 'height = 12'));
+  assert.equal(state.published, 2);
+  const restored = await peer.call('commit_change', confirm(undo));
+  assert.notEqual(restored.commit, saved.commit);
+  assert.equal(restored.text, undo.after);
+  assert.equal(state.published, 3);
+});
+
+test('a reversible part review checks the inverse again on rebase and refuses unverified heads', async (t) => {
+  const { port, state } = await fixture(t);
+  const first = stdio(t, port, true);
+  const second = stdio(t, port, true);
+  const request = {
+    base,
+    kind: 'retype',
+    owner: 'Plot',
+    name: 'a',
+    value: 'Leaf',
+    requireReversible: true,
+  };
+  const part = await first.call('review_change', request);
+  const editOther = await second.call(
+    'review_change',
+    edit(base, 'height', '13'),
+  );
+  const head = await second.call('commit_change', confirm(editOther));
+  const rebased = await first.call('rebase_change', {
+    review: part.review,
+    onto: head.commit,
+  });
+  assert.equal(rebased.requireReversible, true);
+  assert.equal(state.reversals, 2);
+  const saved = await first.call('commit_change', confirm(rebased));
+  assert.equal(saved.reversal.element, element.a);
+  const undo = await second.call('review_proposal', {
+    proposal: saved.reversal,
+    onto: saved.commit,
+  });
+  assert.equal(undo.after, head.text);
+  assert.equal(state.published, 2);
+});
+
+test('a failed or missing inverse check never authorizes a reversible edit', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call } = stdio(t, port, true);
+  const change = { ...edit(base, 'width', '10'), requireReversible: true };
+  await call(
+    'review_change',
+    { ...change, kind: 'attribute', name: 'depth' },
+    /reversible|reverse/i,
+  );
+  assert.deepEqual(state.posts, []);
+  state.invalidUndo = true;
+  await call('review_change', change, /refused/i);
+  assert.equal(state.ticket, undefined);
+  state.intercept = (url, res) => {
+    if (url !== '/flexo-api/review') return false;
+    res.end(
+      JSON.stringify({
+        project,
+        branch,
+        commit: base,
+        ticket: randomUUID(),
+        element: element.width,
+        ...structureChange(source, source.replace('width = 8', 'width = 10')),
+      }),
+    );
+    return true;
+  };
+  await call('review_change', change, /did not match/i);
+  assert.equal(state.published, 0);
+});
+
+test('a confirmed save without fresh inverse evidence never returns a reversal or replays the write', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call } = stdio(t, port, true);
+  const reviewed = await call('review_change', {
+    ...edit(base, 'height', '12'),
+    requireReversible: true,
+  });
+  state.intercept = (url, res) => {
+    if (!url.endsWith('/history')) return false;
+    res.writeHead(502).end();
+    return true;
+  };
+  const saved = await call('commit_change', confirm(reviewed));
+  assert.equal(saved.reversal, null);
+  assert.equal(saved.commit, state.head.commit);
+  await call('commit_change', confirm(reviewed), /unavailable/);
+  assert.equal(state.published, 1);
+});
 
 test('legacy initialize and current discovery default to four read-only tools', async (t) => {
   const { port, state } = await fixture(t);
@@ -587,6 +756,7 @@ test('review-only sessions can inspect proposals, but never publish a model or l
       'get_history',
       'compare_model',
       'find_type_usages',
+      'preview_connection',
       'review_change',
       'review_plan',
       'review_revert',
@@ -652,6 +822,7 @@ test('review-only without view tools never enables writes or rendering', async (
       'get_history',
       'compare_model',
       'find_type_usages',
+      'preview_connection',
       'review_change',
       'review_plan',
       'review_revert',

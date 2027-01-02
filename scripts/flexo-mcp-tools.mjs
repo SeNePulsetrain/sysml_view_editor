@@ -11,6 +11,7 @@ import {
   transferChange,
 } from '../src/lib/workbench/entry/drawing-source.ts';
 import { maxHistoryPages } from '../src/lib/workbench/entry/flexo-history.ts';
+import { previewConnection } from './flexo-mcp-connection.mjs';
 import { netChanges } from './flexo-mcp-delta.mjs';
 import {
   readViews,
@@ -51,6 +52,7 @@ const operation = Type.Object(
   },
   { additionalProperties: false },
 );
+const requireReversible = Type.Optional(Type.Literal(true));
 const invalidEdit = 'Choose one supported change in the current model.';
 const missing =
   'That review is unavailable in this session. Request a new review.';
@@ -106,6 +108,7 @@ const proposal = Type.Object(
     branch: uuid,
     base: uuid,
     element: Type.Union([Type.Null(), uuid]),
+    requireReversible,
     kind: operation.properties.kind,
     owner: name,
     oldName: Type.Union([Type.Null(), name]),
@@ -315,13 +318,45 @@ function rebasedText(steps, text, target) {
   return text;
 }
 
+function reversalReference({ project, branch, commit: base }, commit, element) {
+  return { project, branch, base, kind: 'revert', commit, element };
+}
+
+// A checked save is still a success if the branch moves during the
+// subsequent history lookup. Only hand off a verified inverse.
+function reversalReceipt(item, step, commit) {
+  const { commit: parent, text } = item.base;
+  const valid =
+    step?.commit === commit &&
+    step.parent === parent &&
+    step.element === item.element &&
+    step.before === text &&
+    step.after === item.text &&
+    step.revertText;
+  return {
+    reversal: valid
+      ? reversalReference({ ...item.base, commit }, commit, item.element)
+      : null,
+  };
+}
+
 async function verifySave(client, item, commit, signal) {
   if (commit.toLowerCase() === item.base.commit.toLowerCase())
     throw new Error();
   const head = await client.read(signal);
   if (head.commit === commit) {
     if (head.text !== item.text) throw new Error();
-    return head;
+    if (!item.requireReversible) return head;
+    const history = await client.history(head, signal).catch(() => undefined);
+    const step = history?.changes[0];
+    return {
+      ...head,
+      ...reversalReceipt(
+        item,
+        step?.revertText === item.base.text ? step : null,
+        commit,
+      ),
+    };
   }
   // A peer may have saved after our receipt. Prove our exact transition
   // and keep its identity separate from the newer branch head.
@@ -341,6 +376,7 @@ async function verifySave(client, item, commit, signal) {
     text: item.text,
     newerHead: head.commit,
     changesSinceSave: steps.length - 1,
+    ...(item.requireReversible ? reversalReceipt(item, saved, commit) : {}),
   };
 }
 
@@ -377,7 +413,11 @@ async function proposalReview(client, head, reference, review, signal) {
     project === head.project && branch === head.branch,
     'This proposal targets a different project or branch.',
   );
-  const check = { target: element, proposal: true };
+  const check = {
+    target: element,
+    proposal: true,
+    requireReversible: reference.requireReversible,
+  };
   if (edit.kind === 'revert') {
     const { text, rebasedAcross } = await requestedReversal(
       client,
@@ -413,6 +453,13 @@ function session(client, alias) {
   async function review(base, text, signal, check = {}) {
     const edit = structureChange(base.text, text);
     requireLab(edit, invalidEdit);
+    const reversible =
+      check.requireReversible === true ? { requireReversible: true } : {};
+    if (reversible.requireReversible)
+      requireLab(
+        structureChange(text, base.text),
+        'Choose a reversible edit of an existing part or integer attribute.',
+      );
     const { ticket, element } = await client.review(
       base,
       text,
@@ -430,24 +477,18 @@ function session(client, alias) {
       ticket,
       element,
       revert,
+      ...reversible,
       existing: edit.oldName === null ? undefined : element,
       expires: Date.now() + 300000,
     };
-    const change = changeAt(base, edit);
+    const change = { ...changeAt(base, edit), ...reversible };
     return {
       review,
       ...change,
       element,
       ...(revert
         ? {
-            reversal: {
-              project: base.project,
-              branch: base.branch,
-              base: base.commit,
-              kind: 'revert',
-              commit: check.revert,
-              element,
-            },
+            reversal: reversalReference(base, check.revert, element),
           }
         : { proposal: { ...change, element: pending.existing ?? null } }),
       before: base.text,
@@ -516,15 +557,22 @@ function session(client, alias) {
       const text = rebasedText(steps, item.text, item.existing);
       lookup(args.review);
       return {
-        ...(await review(head, text, signal, { target: item.existing })),
+        ...(await review(head, text, signal, {
+          target: item.existing,
+          requireReversible: item.requireReversible,
+        })),
         rebasedAcross: steps.length,
       };
     }
     const base = await current(args.base, signal);
+    if (tool === 'preview_connection')
+      return previewConnection(client, base, args, signal);
     if (tool === 'review_plan')
       return previewPlan(client, base, args.edits, signal);
     if (tool === 'review_change')
-      return review(base, propose(base.text, args), signal);
+      return review(base, propose(base.text, args), signal, {
+        requireReversible: args.requireReversible,
+      });
     const { changes } = await client.history(base, signal, args.page);
     const item = changes.find((change) => change.commit === args.commit);
     requireLab(
@@ -547,6 +595,7 @@ function definition(name, description, inputSchema = object({})) {
     'compare_model',
     'find_type_usages',
     'review_plan',
+    'preview_connection',
     ...readViews.map(([name]) => name),
   ].includes(name);
   return {
@@ -594,9 +643,14 @@ const reversal = object({
 });
 const reviews = [
   definition(
+    'preview_connection',
+    'Preview one named SysML connection between distinct direct parts from the same owner at the current base. Uses the pinned Toolkit to resolve both ends. Preview only. No commit, review ticket, ports or paths.',
+    object({ base: uuid, owner: name, name, from: name, to: name }),
+  ),
+  definition(
     'review_change',
-    'Check one edit against base commit. For rename, retype or value give the current owner, member name and replacement value as a string. For an existing integer attribute only, kind value also accepts value {"expected":"8","delta":"-2"}. Use a nonzero signed delta and a result between 0 and 999999. The review and proposal store the absolute edit. For addition or attribute give a new member name and its type or integer as value. For definition use the package as owner and omit value. A successful review replaces the previous one in this process without saving.',
-    operation,
+    'Check one edit against base commit. For rename, retype or value give the current owner, member name and replacement value as a string. For an existing integer attribute only, kind value also accepts value {"expected":"8","delta":"-2"}. Use a nonzero signed delta and a result between 0 and 999999. The review and proposal store the absolute edit. For addition or attribute give a new member name and its type or integer as value. For definition use the package as owner and omit value. For existing members set requireReversible to true to verify a compensating change before approval. A successful review replaces the previous one in this process without saving.',
+    object({ ...operation.properties, requireReversible }),
   ),
   definition(
     'review_plan',
@@ -627,7 +681,7 @@ const reviews = [
 ];
 const publish = definition(
   'commit_change',
-  'Only after explicit approval of the exact review and base, save once. Returns the saved commit and source. If newerHead is present another save followed yours. Read the current model before continuing. Do not retry after an uncertain result or a lost response.',
+  'Only after explicit approval of the exact review and base, save once. Returns the saved commit and source. With requireReversible, reversal is a reference for review_proposal or null if a fresh inverse could not be verified. If newerHead is present another save followed yours. Read the current model before continuing. Do not retry after an uncertain result or a lost response.',
   object({ review: uuid, base: uuid, confirm: Type.Literal(true) }),
 );
 

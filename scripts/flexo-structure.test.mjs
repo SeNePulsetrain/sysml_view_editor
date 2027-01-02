@@ -5,6 +5,7 @@ import {
   changedPayloads,
   prepareStructure,
   verifyStructureBase,
+  verifyRestoredElements,
 } from './flexo-structure.mjs';
 import { checkMutation } from './flexo-structure-graph.mjs';
 import {
@@ -23,6 +24,30 @@ const part = (n, type, props = {}) => ({ ...ref(n), '@type': type, ...props });
 const frame =
   drawing.slice(0, -2) +
   '    part def Frame {\n        part corner : Drawing::Ring;\n        attribute size = 1;\n    }\n}\n';
+
+test('a compensating projection must restore every API field except first-rename scope', () => {
+  const root = part(1, 'Package', {
+    declaredName: 'Garden',
+    qualifiedName: 'Garden',
+  });
+  const member = part(2, 'PartUsage', { declaredName: 'leaf' });
+  const before = { project: id(10), elements: [root, member] };
+  const scoped = { ...root, 'sysx:projectId': before.project };
+  verifyRestoredElements(before, [member, root], 'value');
+  verifyRestoredElements(before, [member, scoped], 'rename');
+  assert.equal(root['sysx:projectId'], undefined);
+  for (const restored of [
+    [root, member],
+    [scoped, { ...member, '@id': id(3) }],
+    [scoped, { ...member, hidden: true }],
+    [{ ...scoped, 'sysx:projectId': id(11) }, member],
+    [scoped],
+  ])
+    assert.throws(() => verifyRestoredElements(before, restored, 'rename'));
+  assert.throws(() =>
+    verifyRestoredElements(before, [member, scoped], 'retype'),
+  );
+});
 
 test('checkout history follows owner and order after inserting a Canvas usage before a renamed nested part', () => {
   const text = frame.replace('part corner', 'part edge');
