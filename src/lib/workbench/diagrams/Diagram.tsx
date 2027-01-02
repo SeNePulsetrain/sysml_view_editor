@@ -426,9 +426,12 @@ export function Diagram({
                 onEdgesChange={(changes) => {
                   setEdges((current) => applyEdgeChanges(changes, current));
                   if (
-                    ['requirement', 'action', 'state'].includes(
-                      view?.artifact?.kind ?? '',
-                    ) ||
+                    [
+                      'requirement',
+                      'action',
+                      'state',
+                      'interconnection',
+                    ].includes(view?.artifact?.kind ?? '') ||
                     exploration
                   ) {
                     for (const change of changes)
@@ -439,6 +442,13 @@ export function Diagram({
                 edgesFocusable={!locked}
                 onEdgeClick={(_event, edge) => {
                   if (
+                    view?.artifact?.kind === 'interconnection' &&
+                    !exploration &&
+                    !embedded &&
+                    !locked
+                  ) {
+                    onSelect(edge.id, true);
+                  } else if (
                     ['requirement', 'action', 'state'].includes(
                       view?.artifact?.kind ?? '',
                     ) ||

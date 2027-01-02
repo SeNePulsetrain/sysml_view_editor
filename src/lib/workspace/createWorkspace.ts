@@ -32,6 +32,11 @@ import {
   verifyViewEdit,
   checkViewResult,
 } from './editing/view-builder';
+import {
+  validateConnectionEdit,
+  verifyConnectionSplice,
+  checkConnectionEditResult,
+} from './editing/connection-edit';
 import { createHistory } from './history';
 import {
   verifyTransformation,
@@ -477,7 +482,11 @@ export function createWorkspace(dependencies: {
           if (problem) throw new Error(problem);
         }
         validateCreation(before.model, captured);
-        if (captured.kind === 'connectPorts') {
+        let connectionOrigin;
+        if (
+          captured.kind === 'connectPorts' ||
+          captured.kind === 'editConnection'
+        ) {
           const view = validateEvaluation(
             await dependencies.semantic.evaluate(
               before.project.documents,
@@ -490,7 +499,13 @@ export function createWorkspace(dependencies: {
             before.project.documents,
           );
           current(token);
-          validateConnection(before.model, view, captured);
+          if (captured.kind === 'editConnection')
+            connectionOrigin = validateConnectionEdit(
+              before.model,
+              view,
+              captured,
+            );
+          else validateConnection(before.model, view, captured);
         }
         const transformed = await verifyTransformation(
           before.project.documents,
@@ -501,7 +516,14 @@ export function createWorkspace(dependencies: {
           ),
         );
         const documents = transformed.documents;
-        if (captured.kind !== 'rename')
+        if (captured.kind === 'editConnection')
+          verifyConnectionSplice(
+            before.project.documents,
+            transformed.evidence,
+            captured,
+            connectionOrigin!,
+          );
+        else if (captured.kind !== 'rename')
           verifyCreationEdit(
             before.project.documents,
             transformed,
@@ -536,7 +558,10 @@ export function createWorkspace(dependencies: {
           current(token);
           checkViewResult(captured, viewPreview);
         }
-        if (captured.kind === 'connectPorts') {
+        if (
+          captured.kind === 'connectPorts' ||
+          captured.kind === 'editConnection'
+        ) {
           const view = validateEvaluation(
             await dependencies.semantic.evaluate(
               documents,
@@ -549,7 +574,9 @@ export function createWorkspace(dependencies: {
             documents,
           );
           current(token);
-          checkConnectionResult(model, view, captured);
+          if (captured.kind === 'editConnection')
+            checkConnectionEditResult(model, view, captured);
+          else checkConnectionResult(model, view, captured);
         }
         const layout = await reconcile(
           before,

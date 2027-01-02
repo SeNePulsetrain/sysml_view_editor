@@ -124,6 +124,7 @@ Use **Open** to select both SysML files from [`examples/assembly/`](examples/ass
 - Choose **New part** in the diagram or **New part in selection** in the Inspector. Select an owner, name and existing part definition, then review and apply the change.
 - Drag an output or inout port by its label or square to a highlighted destination. Check both endpoints in **Connect ports**, then review and apply the connection. Press Escape to cancel a drag.
 - You can also choose **Connect ports** directly or select a directed port and choose **Connect selected port**.
+- To change a connection in a local project, select its line in a named interconnection diagram. Use **Inspect selection** → **Edit connection** to choose a different source or target port, or remove the connection from the model. Review the source change before applying it. **Undo source** restores the previous connection. This supports [plain named port connections](docs/architecture/graphical-authoring.md#supported-subset-and-preservation).
 - Use source undo/redo, switch views and download/reopen the project to continue working.
 
 Connection creation currently requires explicit compatible directions and identical resolved port types. Conjugated and ambiguous endpoint paths are unavailable for graphical creation. [Authoring workflow and supported subset](docs/architecture/graphical-authoring.md).

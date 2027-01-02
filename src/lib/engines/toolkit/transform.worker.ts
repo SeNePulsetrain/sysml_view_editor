@@ -1,7 +1,14 @@
+import {
+  declaration,
+  connectionReplacement,
+} from '$lib/workspace/editing/connection-edit';
 import { viewDeclaration } from '$lib/workspace/editing/view-builder';
 import type { SemanticCommand } from '$lib/workspace/editing';
-import { sourceDigest } from '$lib/workspace/project';
-import { readTransformationResult } from '$lib/workspace/editing/evidence';
+import { sourceDigest, type SourceDocument } from '$lib/workspace/project';
+import {
+  readTransformationResult,
+  type TransformationResult,
+} from '$lib/workspace/editing/evidence';
 interface Session {
   resolve(name: string): { free(): void } | undefined;
   qualifiedName(handle: { free(): void }): string | undefined;
@@ -27,13 +34,28 @@ interface Toolkit {
 }
 const identifier = /^[A-Za-z_]\w*$/,
   qualified = /^[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*$/;
-function operation(command: SemanticCommand): object {
+function operation(
+  command: SemanticCommand,
+  documents: readonly SourceDocument[],
+  owner: TransformationResult['evidence']['owner'],
+): object {
   if (!identifier.test(command.name))
     throw new Error('Use a simple SysML identifier.');
   if (command.kind === 'rename') {
     if (!qualified.test(command.target))
       throw new Error('This rename requires a simple qualified target.');
     return { op: 'rename', target: command.target, newName: command.name };
+  }
+  if (command.kind === 'editConnection') {
+    const target = command.owner + '::' + command.name;
+    const text = connectionReplacement(documents, owner, command);
+    return command.change === 'remove'
+      ? { op: 'remove', target }
+      : {
+          op: 'replaceMember',
+          target,
+          text,
+        };
   }
   if (command.kind === 'createPart')
     return {
@@ -45,7 +67,7 @@ function operation(command: SemanticCommand): object {
     return {
       op: 'insertMember',
       owner: command.owner,
-      text: `connection ${command.name} connect ${command.from.usage}.${command.from.port} to ${command.to.usage}.${command.to.port};`,
+      text: declaration(command),
     };
   return {
     op: 'insertMember',
@@ -91,11 +113,15 @@ self.onmessage = async (event: MessageEvent<unknown>) => {
     );
     let owner;
     if (command.kind !== 'rename') {
-      const handle = session.resolve(command.owner);
+      const scope =
+        command.kind === 'editConnection'
+          ? command.owner + '::' + command.name
+          : command.owner;
+      const handle = session.resolve(scope);
       if (!handle)
         throw new Error('The selected source owner did not resolve.');
       try {
-        if (session.qualifiedName(handle) !== command.owner)
+        if (session.qualifiedName(handle) !== scope)
           throw new Error('The selected source owner is ambiguous.');
         const raw = session.memberExtent(handle);
         if (!raw) throw new Error('The owner has no editable source extent.');
@@ -112,7 +138,7 @@ self.onmessage = async (event: MessageEvent<unknown>) => {
         if (matches.length !== 1)
           throw new Error('The owner has no unique source unit.');
         owner = {
-          id: command.owner,
+          id: scope,
           unit: matches[0]!.name,
           start: extent.start,
           end: extent.end,
@@ -121,7 +147,7 @@ self.onmessage = async (event: MessageEvent<unknown>) => {
         handle.free();
       }
     }
-    const operations = JSON.stringify([operation(command)]),
+    const operations = JSON.stringify([operation(command, documents, owner)]),
       preview = JSON.parse(session.checkEdit(operations));
     if (!preview.wouldCommit || preview.findings?.length)
       throw new Error(

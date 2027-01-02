@@ -1,3 +1,4 @@
+import { checkConnectionModel } from './connection-edit';
 import { viewRendering } from './view-builder';
 import type { AppliedModel, ModelSnapshot, SourceDocument } from '../project';
 import type { EvaluatedView } from '../views';
@@ -32,6 +33,28 @@ export const SemanticCommandSchema = Type.Union([
       name,
       from: endpoint,
       to: endpoint,
+    },
+    closed,
+  ),
+  Type.Object(
+    {
+      kind: Type.Literal('editConnection'),
+      owner: qualified,
+      view: qualified,
+      name,
+      from: endpoint,
+      to: endpoint,
+      change: Type.Union([
+        Type.Literal('remove'),
+        Type.Object(
+          {
+            end: Type.Union([Type.Literal('from'), Type.Literal('to')]),
+            usage: qualified,
+            port: name,
+          },
+          closed,
+        ),
+      ]),
     },
     closed,
   ),
@@ -114,6 +137,8 @@ export function checkPostconditions(
   after: ModelSnapshot,
   command: SemanticCommand,
 ): void {
+  if (command.kind === 'editConnection')
+    return checkConnectionModel(before, after, command);
   if (command.kind !== 'rename') {
     const expected = {
       createView: 'viewUsage',
