@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { resolve, sep } from 'node:path';
 import test from 'node:test';
@@ -19,11 +19,7 @@ test('dev watcher excludes generated directories and retains source watching', a
     logLevel: 'silent',
   });
   try {
-    const deadline = Date.now() + 30_000;
-    while (!server.watcher.getWatched()[resolve('src')]) {
-      assert.ok(Date.now() < deadline, 'source watcher must become ready');
-      await setTimeout(20);
-    }
+    await waitForSource(server, process.cwd());
     const watched = Object.keys(server.watcher.getWatched());
     for (const directory of ['sandbox', 'static/vendor']) {
       const generated = resolve(directory);
@@ -39,5 +35,38 @@ test('dev watcher excludes generated directories and retains source watching', a
   } finally {
     await server.close();
     await Promise.all(fixtures.map((path) => rm(path, { recursive: true })));
+  }
+});
+
+async function waitForSource(server, root) {
+  const deadline = Date.now() + 30_000;
+  while (!server.watcher.getWatched()[resolve(root, 'src')]) {
+    assert.ok(Date.now() < deadline, 'source watcher must become ready');
+    await setTimeout(20);
+  }
+}
+
+test('a checkout under a parent sandbox still watches its own source', async (t) => {
+  await mkdir('sandbox', { recursive: true });
+  const root = await mkdtemp(resolve('sandbox', 'nested-checkout-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await copyFile('vite.config.ts', resolve(root, 'vite.config.ts'));
+  await mkdir(resolve(root, 'src'));
+  await writeFile(
+    resolve(root, 'src', 'probe.ts'),
+    'export const example = 1;\n',
+  );
+  await mkdir(resolve(root, 'sandbox', 'generated'), { recursive: true });
+  const server = await createServer({
+    root,
+    server: { middlewareMode: true, hmr: false },
+    logLevel: 'silent',
+  });
+  try {
+    await waitForSource(server, root);
+    const watched = Object.keys(server.watcher.getWatched());
+    assert.ok(!watched.includes(resolve(root, 'sandbox', 'generated')));
+  } finally {
+    await server.close();
   }
 });

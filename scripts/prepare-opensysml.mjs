@@ -80,7 +80,27 @@ await download(
 );
 const source = resolve(cache, 'source');
 await mkdir(source, { recursive: true });
-execFileSync('tar', ['-xzf', archive, '--strip-components=1', '-C', source]);
+// Windows tar cannot create the two LICENSE symlinks without extra
+// privileges. The pinned archive points both clients to the root license.
+const licenseCopies =
+  process.platform === 'win32'
+    ? ['client/jupyter-kernel/LICENSE', 'client/python/LICENSE']
+    : [];
+execFileSync('tar', [
+  '-xzf',
+  archive,
+  '--strip-components=1',
+  '-C',
+  source,
+  ...licenseCopies.map((file) => `--exclude=OpenSysML-${commit}/${file}`),
+]);
+for (const file of licenseCopies) {
+  const license = resolve(source, 'LICENSE');
+  const target = resolve(source, file);
+  await cp(license, target, { force: false });
+  if (!(await readFile(license)).equals(await readFile(target)))
+    throw new Error(`Unexpected license in ${file}`);
+}
 const fixtureFolder = resolve(
   source,
   'internal/frontend/combined/testdata/studio-assembly',
