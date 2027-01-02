@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -27,7 +27,8 @@ async function select({
     `(async () => { ${selection}; return go; })()`,
     {
       process: { env: { HOME: '/home/test', ...env }, platform, arch },
-      resolve,
+      // Resolve the simulated platform's paths independently of the test host.
+      resolve: (platform === 'win32' ? win32 : posix).resolve,
       cache: '/cache',
       execFileSync(binary, args, options) {
         if (binary === 'tar') {
@@ -124,6 +125,18 @@ test('selects checksum-pinned macOS and Linux downloads', async () => {
       [`https://go.dev/dl/${filename}`, `/cache/${filename}`, hash],
     ]);
   }
+});
+
+test('an explicit Go executable with a Windows path can be used without downloading', async () => {
+  const path = String.raw`C:\Program Files\Go\bin\go.exe`;
+  const result = await select({
+    platform: 'win32',
+    arch: 'x64',
+    env: { SYSML_GO: path },
+    binaries: { [path]: 'go1.27.3' },
+  });
+  assert.equal(result.go, path);
+  assert.deepEqual(result.downloads, []);
 });
 
 test('unsupported platforms require an explicit usable installation', async () => {

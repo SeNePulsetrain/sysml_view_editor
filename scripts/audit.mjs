@@ -21,9 +21,15 @@ export function auditFindings(report) {
 }
 
 export function fetchAudit(args = []) {
+  // npm.cmd is not a native executable. Reuse the invoking npm CLI without
+  // a shell, including when its installation path contains spaces.
+  const cli = process.env.npm_execpath;
+  const command =
+    cli && /[\\/]npm-cli\.js$/i.test(cli) ? [process.execPath, cli] : ['npm'];
+  const [binary, ...prefix] = command;
   const result = spawnSync(
-    'npm',
-    ['audit', '--json', '--audit-level=low', ...args],
+    binary,
+    [...prefix, 'audit', '--json', '--audit-level=low', ...args],
     {
       encoding: 'utf8',
       maxBuffer: 10 * 1024 * 1024,

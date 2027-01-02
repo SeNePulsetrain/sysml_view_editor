@@ -6,6 +6,7 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Support the Windows tar and npm launchers during engine preparation and audit checks. Keep source watching active when the checkout sits inside a parent sandbox directory.
 - Let a warm Flexo tab reuse its versioned semantic engine during a gateway interruption. Keep API responses and model files out of the browser cache.
 - Let a review-only MCP client preview and rebase changes without publishing them or displacing another client's pending approval.
 - Wrap long overview names within their nodes. Offer a reviewed MCP layout that centers a parent over one row of children and checks the rendered labels.
