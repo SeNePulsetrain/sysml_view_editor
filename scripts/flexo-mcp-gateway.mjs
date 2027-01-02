@@ -227,14 +227,27 @@ export function gateway(alias, port = 4181, access = 'read') {
     return { ticket: result.ticket, element: result.element };
   }
 
-  async function review(base, text, edit, signal, { target, proposal } = {}) {
+  async function review(
+    base,
+    text,
+    edit,
+    signal,
+    { target, proposal, previewOnly = false } = {},
+  ) {
     // Check an untrusted target before reserving a shared ticket. The
     // ticketed review must independently verify the same base and element.
     if (proposal && target && access === 'write') {
       await inspect(base, text, edit, signal, true, target);
       signal.throwIfAborted();
     }
-    return inspect(base, text, edit, signal, access === 'preview', target);
+    return inspect(
+      base,
+      text,
+      edit,
+      signal,
+      access === 'preview' || previewOnly,
+      target,
+    );
   }
 
   async function save(ticket, signal) {

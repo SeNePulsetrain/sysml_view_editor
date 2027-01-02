@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   link,
   mkdir,
@@ -327,6 +328,38 @@ export function checkpoint(
     return data === undefined ? undefined : validIntent(data);
   }
   const log = changeLog(dir, load);
+  // A Windows reader can briefly prevent replacement. Keep the existing
+  // lock throughout and retry only the local rename of the flushed bytes.
+  async function replace(temp, bytes, previous, pendingChange) {
+    const delays = [25, 50, 100];
+    for (let i = 0; ; i++) {
+      try {
+        return await rename(temp, file);
+      } catch (error) {
+        if (
+          process.platform !== 'win32' ||
+          !['EPERM', 'EBUSY'].includes(error.code) ||
+          i >= delays.length
+        )
+          throw error;
+      }
+      await delay(delays[i]);
+      assert.deepEqual(
+        await load(),
+        previous,
+        'Another session changed the checkpoint',
+      );
+      assert.deepEqual(
+        await log.pendingChange(),
+        pendingChange,
+        'Unexpected pending change',
+      );
+      assert.ok(
+        (await readFile(temp)).equals(bytes),
+        'Prepared checkpoint changed',
+      );
+    }
+  }
   async function save(next, previous, pendingChange) {
     validate(next);
     if (previous) {
@@ -356,13 +389,14 @@ export function checkpoint(
         'Unrelated pending change',
       );
     const temp = new URL(randomUUID() + '.tmp', dir);
-    await writeFile(temp, JSON.stringify(next), {
+    const bytes = Buffer.from(JSON.stringify(next));
+    await writeFile(temp, bytes, {
       flag: 'wx',
       mode: 0o600,
       flush: true,
     });
     try {
-      if (previous) await rename(temp, file);
+      if (previous) await replace(temp, bytes, previous, pendingChange);
       else {
         await link(temp, file);
         if (next.version === 2)

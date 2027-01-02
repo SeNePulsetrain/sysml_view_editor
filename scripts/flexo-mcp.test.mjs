@@ -79,7 +79,7 @@ function stdio(t, port, writable = false, views = false, reviewOnly = false) {
 }
 
 // Exercise the real session ticket/commit checks with a deterministic in-memory publisher.
-async function fixture(t) {
+async function fixture(t, members = element) {
   const changes = [];
   const state = {
     head: { project, branch, commit: base, text: source },
@@ -108,7 +108,10 @@ async function fixture(t) {
       return {
         ...edit,
         text,
-        element: element[edit.oldName ?? edit.newName] ?? randomUUID(),
+        element:
+          state.element ??
+          members[edit.oldName ?? edit.newName] ??
+          randomUUID(),
       };
     },
   );
@@ -213,7 +216,7 @@ const edit = (base, name, value) => ({
 });
 const confirm = ({ review, base }) => ({ review, base, confirm: true });
 
-test('legacy initialize and current discovery default to three read-only tools', async (t) => {
+test('legacy initialize and current discovery default to four read-only tools', async (t) => {
   const { port, state } = await fixture(t);
   const { rpc, send, call } = stdio(t, port);
   assert.equal((await rpc('tools/list')).error.code, -32002);
@@ -227,7 +230,7 @@ test('legacy initialize and current discovery default to three read-only tools',
   const listing = await rpc('tools/list');
   assert.deepEqual(
     listing.result.tools.map((tool) => tool.name),
-    ['read_model', 'get_history', 'compare_model'],
+    ['read_model', 'get_history', 'compare_model', 'find_type_usages'],
   );
   const discover = await rpc('server/discover', { _meta: modern });
   assert.deepEqual(discover.result.supportedVersions, ['2026-07-28']);
@@ -263,6 +266,109 @@ test('legacy initialize and current discovery default to three read-only tools',
   assert.deepEqual(state.posts, []);
 });
 
+test('type usages distinguish direct declarations and enclosing parts in source order', async (t) => {
+  const { port, state } = await fixture(t);
+  state.head.text = [
+    'package Garden {',
+    '    part def Plot {',
+    '        part child : Garden::Branch;',
+    '        part bud : Leaf;',
+    '    }',
+    '    part def Branch {',
+    '        part child : Tree;',
+    '        part other : Garden::Tree;',
+    '    }',
+    '    part def Tree {',
+    '        part child : Leaf;',
+    '        part bud : Garden::Leaf;',
+    '        attribute count = 0;',
+    '    }',
+    '    part def Leaf;',
+    '}',
+    '',
+  ].join('\n');
+  const { call, rpc } = stdio(t, port);
+  const listing = await rpc('tools/list', { _meta: modern });
+  const tool = listing.result.tools.find(
+    (item) => item.name === 'find_type_usages',
+  );
+  assert.deepEqual(tool.annotations, {
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: false,
+  });
+  assert.deepEqual(await call('find_type_usages', { base, type: 'Leaf' }), {
+    project,
+    branch,
+    commit: base,
+    packageName: 'Garden',
+    type: 'Leaf',
+    direct: [
+      { owner: 'Plot', name: 'bud', type: 'Leaf', reference: 'Leaf' },
+      { owner: 'Tree', name: 'child', type: 'Leaf', reference: 'Leaf' },
+      { owner: 'Tree', name: 'bud', type: 'Leaf', reference: 'Garden::Leaf' },
+    ],
+    indirect: [
+      {
+        owner: 'Plot',
+        name: 'child',
+        type: 'Branch',
+        reference: 'Garden::Branch',
+      },
+      { owner: 'Branch', name: 'child', type: 'Tree', reference: 'Tree' },
+      {
+        owner: 'Branch',
+        name: 'other',
+        type: 'Tree',
+        reference: 'Garden::Tree',
+      },
+    ],
+  });
+  assert.deepEqual(state.posts, []);
+});
+
+test('type usages require a local type at the exact head and preserve an outstanding review', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call, rpc } = stdio(t, port, true);
+  for (const args of [
+    { type: 'Tree' },
+    { base },
+    { base, type: 'Garden::Tree' },
+    { base, type: 'Tree', project },
+    { base, type: 'Tree', ticket: randomUUID() },
+  ]) {
+    const reply = await rpc('tools/call', {
+      name: 'find_type_usages',
+      arguments: args,
+      _meta: modern,
+    });
+    assert.equal(reply.error.code, -32602);
+  }
+  for (const type of ['Plot', 'tree', 'width', 'Unknown'])
+    await call('find_type_usages', { base, type }, /local part type/);
+  const draft = await call(
+    'review_change',
+    partEdit(base, 'retype', 'a', 'Leaf'),
+  );
+  const empty = await call('find_type_usages', { base, type: 'Leaf' });
+  assert.deepEqual(empty.direct, []);
+  assert.deepEqual(empty.indirect, []);
+  assert.deepEqual(state.posts, ['/flexo-api/review']);
+  const saved = await call('commit_change', confirm(draft));
+  const next = stdio(t, port, false, false, true).call;
+  await next('find_type_usages', { base, type: 'Leaf' }, /branch/);
+  const current = await next('find_type_usages', {
+    base: saved.commit,
+    type: 'Leaf',
+  });
+  assert.equal(current.commit, saved.commit);
+  assert.deepEqual(current.direct, [
+    { owner: 'Plot', name: 'a', type: 'Leaf', reference: 'Garden::Leaf' },
+  ]);
+  assert.deepEqual(current.indirect, []);
+  assert.deepEqual(state.posts, ['/flexo-api/review', '/flexo-api/commit']);
+});
+
 test('review-only cannot be combined with write access in either order', () => {
   for (const flags of [
     ['--allow-writes', '--review-only'],
@@ -279,6 +385,197 @@ test('review-only cannot be combined with write access in either order', () => {
     assert.equal(attempt.stdout, '');
   }
 });
+const planEdits = [
+  { kind: 'value', owner: 'Plot', name: 'width', value: '9' },
+  { kind: 'value', owner: 'Plot', name: 'height', value: '12' },
+];
+
+test('plan preview keeps writer approvals and returns only independent proposals for fresh review', async (t) => {
+  const { port, state } = await fixture(t);
+  const local = stdio(t, port, true).call;
+  const peer = stdio(t, port, true).call;
+  const pending = await local('review_change', edit(base, 'width', '9'));
+  const ticket = state.ticket;
+  const outputs = [];
+  for (const client of [local, stdio(t, port, false, false, true).call]) {
+    const plan = await client('review_plan', { base, edits: planEdits });
+    outputs.push(plan);
+    assert.deepEqual(plan, {
+      project,
+      branch,
+      base,
+      before: source,
+      previewText: source
+        .replace('width = 8', 'width = 9')
+        .replace('height = 11', 'height = 12'),
+      proposals: [
+        pending.proposal,
+        {
+          ...pending.proposal,
+          element: element.height,
+          oldName: 'height',
+          newName: 'height',
+          oldType: '11',
+          newType: '12',
+        },
+      ],
+    });
+  }
+  assert.equal(state.ticket, ticket);
+  assert.deepEqual(state.posts, [
+    '/flexo-api/review',
+    ...Array(4).fill('/flexo-api/preview'),
+  ]);
+  assert.equal(state.published, 0);
+  const saved = await local('commit_change', confirm(pending));
+  assert.equal(saved.text, pending.after);
+  assert.notEqual(saved.text, outputs[0].previewText);
+  await peer(
+    'review_proposal',
+    { proposal: outputs[1].proposals[0], onto: saved.commit },
+    /already saved/,
+  );
+  const second = await peer('review_proposal', {
+    proposal: outputs[1].proposals[1],
+    onto: saved.commit,
+  });
+  assert.equal(second.after, outputs[1].previewText);
+  assert.equal(state.published, 1);
+  assert.equal(
+    (await peer('commit_change', confirm(second))).text,
+    outputs[1].previewText,
+  );
+});
+
+test('plan preview validates one to eight closed single edits against the same base', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call, rpc } = stdio(t, port, false, false, true);
+  const read = stdio(t, port).rpc;
+  const invoke = (client, args) =>
+    client('tools/call', {
+      name: 'review_plan',
+      arguments: args,
+      _meta: modern,
+    });
+  assert.equal(
+    (await invoke(read, { base, edits: planEdits })).error.code,
+    -32602,
+  );
+  const edits = [
+    ...planEdits,
+    { kind: 'rename', owner: 'Plot', name: 'a', value: 'sprout' },
+    { kind: 'definition', owner: 'Garden', name: 'Bud' },
+    { kind: 'addition', owner: 'Plot', name: 'b', value: 'Leaf' },
+    ...['age', 'rate', 'depth'].map((name) => ({
+      kind: 'attribute',
+      owner: 'Plot',
+      name,
+      value: '0',
+    })),
+  ];
+  for (const args of [
+    { edits },
+    { base, edits: [] },
+    { base, edits: [...edits, edits[0]] },
+    { base, edits, confirm: true },
+    { base, edits: [{ ...edits[0], base }] },
+    { base, edits: [{ ...edits[0], ticket: randomUUID() }] },
+    { base, edits: [{ ...edits[0], kind: 'revert' }] },
+  ])
+    assert.equal((await invoke(rpc, args)).error.code, -32602);
+  await call('review_plan', { base: randomUUID(), edits }, /branch/);
+  assert.deepEqual(state.posts, []);
+  const plan = await call('review_plan', { base, edits });
+  assert.equal(plan.proposals.length, 8);
+  assert.deepEqual(
+    plan.proposals.map((p) => p.element),
+    [element.width, element.height, element.a, null, null, null, null, null],
+  );
+  assert.ok(plan.previewText.includes('part sprout : Garden::Tree;'));
+  assert.ok(plan.previewText.includes('attribute depth = 0;'));
+  assert.deepEqual(state.posts, Array(8).fill('/flexo-api/preview'));
+  const single = await call('review_plan', { base, edits: [edits[0]] });
+  assert.deepEqual(single.proposals, [plan.proposals[0]]);
+  assert.equal(single.previewText, source.replace('width = 8', 'width = 9'));
+  assert.equal(state.ticket, undefined);
+});
+
+test('plan preview rejects repeated targets, dependencies and cycles before contacting the preview endpoint', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call } = stdio(t, port, true);
+  const child = {
+    kind: 'addition',
+    owner: 'Leaf',
+    name: 'child',
+    value: 'Tree',
+  };
+  for (const edits of [
+    [planEdits[0], { ...planEdits[0], value: '10' }],
+    [
+      { kind: 'rename', owner: 'Plot', name: 'a', value: 'b' },
+      { kind: 'retype', owner: 'Plot', name: 'a', value: 'Leaf' },
+    ],
+    [
+      { kind: 'definition', owner: 'Garden', name: 'Bud' },
+      { ...child, value: 'Bud' },
+    ],
+    [child, { ...child, owner: 'Tree', value: 'Leaf' }],
+  ])
+    await call('review_plan', { base, edits }, /different|supported/);
+  assert.deepEqual(state.posts, []);
+});
+
+test('plan preview returns no partial proposals on stale heads or inconsistent gateway responses', async (t) => {
+  for (const problem of [
+    'changed commit',
+    'changed text',
+    'ticket',
+    'identity',
+    'refused',
+  ]) {
+    const { port, state } = await fixture(t);
+    const { rpc } = stdio(t, port, true);
+    state.intercept = (path, res, data) => {
+      if (!path.endsWith('/preview') || state.posts.length !== 2) return;
+      if (problem === 'changed commit') {
+        state.head.commit = randomUUID();
+        return;
+      }
+      if (problem === 'changed text') {
+        state.head.text = source.replace('width = 8', 'width = 9');
+        return;
+      }
+      if (problem === 'refused')
+        return res.writeHead(422).end(JSON.stringify({ error: privateText }));
+      const edit = structureChange(source, data.text);
+      return res.end(
+        JSON.stringify({
+          project,
+          branch,
+          commit: base,
+          ...edit,
+          element: element.width.toUpperCase(),
+          ...(problem === 'ticket'
+            ? { ticket: privateText, element: element.height }
+            : {}),
+        }),
+      );
+    };
+    const { result } = await rpc('tools/call', {
+      name: 'review_plan',
+      arguments: { base, edits: planEdits },
+      _meta: modern,
+    });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.equal(result.content.length, 1);
+    assert.doesNotMatch(result.content[0].text, /width|height|proposals/);
+    assert.deepEqual(state.posts, Array(2).fill('/flexo-api/preview'));
+    assert.equal(state.ticket, undefined);
+    assert.equal(state.published, 0);
+  }
+});
+
 test('review-only sessions can inspect proposals, but never publish a model or layout', async (t) => {
   const { port, state } = await fixture(t);
   const { call, rpc } = stdio(t, port, false, true, true);
@@ -289,7 +586,9 @@ test('review-only sessions can inspect proposals, but never publish a model or l
       'read_model',
       'get_history',
       'compare_model',
+      'find_type_usages',
       'review_change',
+      'review_plan',
       'review_revert',
       'rebase_change',
       'review_proposal',
@@ -352,7 +651,9 @@ test('review-only without view tools never enables writes or rendering', async (
       'read_model',
       'get_history',
       'compare_model',
+      'find_type_usages',
       'review_change',
+      'review_plan',
       'review_revert',
       'rebase_change',
       'review_proposal',
@@ -423,6 +724,326 @@ test('two sessions require a fresh review after an independent change and a reve
   assert.notEqual(restored.commit, base);
   assert.equal(state.published, 3);
   assert.equal((await b('read_model')).commit, restored.commit);
+});
+
+test('integer adjustments become absolute reviewed edits and support selective reversal', async (t) => {
+  const { port, state } = await fixture(t);
+  const local = stdio(t, port, true).call;
+  const peer = stdio(t, port, true).call;
+  const change = await local(
+    'review_change',
+    edit(base, 'width', { expected: '8', delta: '-2' }),
+  );
+  const after = source.replace('width = 8', 'width = 6');
+  assert.equal(change.before, source);
+  assert.equal(change.after, after);
+  assert.deepEqual(change.proposal, {
+    project,
+    branch,
+    base,
+    element: element.width,
+    ...structureChange(source, after),
+  });
+  assert.equal(state.published, 0);
+  const next = await advance(peer, base, [['height', '12']]);
+  const fresh = await local('rebase_change', {
+    review: change.review,
+    onto: next,
+  });
+  assert.equal(fresh.oldType, '8');
+  assert.equal(fresh.newType, '6');
+  const saved = await local('commit_change', confirm(fresh));
+  assert.equal(saved.text, after.replace('height = 11', 'height = 12'));
+  const undo = await peer('review_revert', {
+    base: saved.commit,
+    commit: saved.commit,
+  });
+  assert.equal(undo.oldType, '6');
+  assert.equal(undo.newType, '8');
+  const restored = await peer('commit_change', confirm(undo));
+  assert.equal(restored.text, source.replace('height = 11', 'height = 12'));
+});
+
+test('concurrent integer adjustments never apply the delta twice or replay it after restoration', async (t) => {
+  const { port, state } = await fixture(t);
+  const a = stdio(t, port, true).call,
+    b = stdio(t, port, true).call;
+  const args = edit(base, 'width', { expected: '8', delta: '+1' });
+  const preview = stdio(t, port, false, false, true).call;
+  const [left, right, lower] = await Promise.all([
+    a('review_change', args),
+    b('review_change', args),
+    preview(
+      'review_change',
+      edit(base, 'width', { expected: '8', delta: '-2' }),
+    ),
+  ]);
+  const saved = await a('commit_change', confirm(left));
+  const onto = saved.commit;
+  const posts = state.posts.length;
+  await b('commit_change', confirm(right), /branch/);
+  await b('rebase_change', { review: right.review, onto }, /already saved/);
+  await b(
+    'review_proposal',
+    { proposal: right.proposal, onto },
+    /already saved/,
+  );
+  await preview('rebase_change', { review: lower.review, onto }, /conflicts/);
+  await b('review_proposal', { proposal: lower.proposal, onto }, /conflicts/);
+  await b('review_change', args, /branch/);
+  await b('review_change', { ...args, base: onto }, /expected/);
+  assert.equal(state.posts.length, posts);
+  assert.equal(state.head.text, source.replace('width = 8', 'width = 9'));
+  const restored = await advance(a, onto, [['width', '8']]);
+  await b(
+    'rebase_change',
+    { review: right.review, onto: restored },
+    /later changes/,
+  );
+  await b(
+    'review_proposal',
+    { proposal: right.proposal, onto: restored },
+    /later changes/,
+  );
+  assert.equal(state.published, 2);
+  assert.equal(state.head.text, source);
+});
+
+test('adjustments require canonical operands within bounds and an existing attribute', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call, rpc } = stdio(t, port, false, false, true);
+  const value = { expected: '8', delta: '+1' };
+  for (const invalid of [
+    { delta: '+1' },
+    { expected: '8' },
+    { ...value, expected: 8 },
+    { ...value, expected: '08' },
+    { ...value, confirm: true },
+    ...[
+      1,
+      '1',
+      '+0',
+      '-0',
+      '+01',
+      '-1.0',
+      '+1e2',
+      '+1000000',
+      '-99999999999999999999',
+    ].map((delta) => ({ ...value, delta })),
+  ]) {
+    const reply = await rpc('tools/call', {
+      name: 'review_change',
+      arguments: edit(base, 'width', invalid),
+      _meta: modern,
+    });
+    assert.equal(reply.error.code, -32602);
+  }
+  for (const delta of ['-9', '+999992'])
+    await call(
+      'review_change',
+      edit(base, 'width', { ...value, delta }),
+      /range/,
+    );
+  await call(
+    'review_change',
+    edit(base, 'width', { ...value, expected: '7' }),
+    /expected/,
+  );
+  await call('review_change', edit(base, 'a', value), /supported/);
+  await call(
+    'review_change',
+    { ...edit(base, 'area', value), kind: 'attribute' },
+    /supported/,
+  );
+  await call(
+    'review_plan',
+    { base, edits: [planEdits[0], { ...planEdits[1], value }] },
+    /expected/,
+  );
+  assert.deepEqual(state.posts, []);
+  const plan = await call('review_plan', {
+    base,
+    edits: [
+      { ...planEdits[0], value: { expected: '8', delta: '-8' } },
+      { ...planEdits[1], value: { expected: '11', delta: '+999988' } },
+    ],
+  });
+  assert.deepEqual(
+    plan.proposals.map((p) => [p.oldType, p.newType]),
+    [
+      ['8', '0'],
+      ['11', '999999'],
+    ],
+  );
+  assert.deepEqual(state.posts, Array(2).fill('/flexo-api/preview'));
+  assert.equal(state.ticket, undefined);
+});
+
+test('a gateway disagreement on either adjustment endpoint rejects the review', async (t) => {
+  const { port, state } = await fixture(t);
+  const preview = stdio(t, port, false, false, true).call;
+  for (const mismatch of [{ oldType: '7' }, { newType: '10' }]) {
+    state.intercept = (path, res, data) => {
+      if (path.endsWith('/preview'))
+        return res.end(
+          JSON.stringify({
+            project,
+            branch,
+            commit: base,
+            element: element.width,
+            ...structureChange(source, data.text),
+            ...mismatch,
+          }),
+        );
+    };
+    await preview(
+      'review_change',
+      edit(base, 'width', { expected: '8', delta: '+1' }),
+      /did not match/,
+    );
+  }
+  assert.equal(state.published, 0);
+});
+
+const partEdit = (base, kind, name, value) => ({
+  base,
+  kind,
+  owner: 'Plot',
+  name,
+  value,
+});
+
+async function savePart(writer, base, kind, name, value) {
+  const review = await writer(
+    'review_change',
+    partEdit(base, kind, name, value),
+  );
+  return writer('commit_change', confirm(review));
+}
+
+test('part transfer follows the original UUID after a rename and reuse of the old name', async (t) => {
+  const members = { ...element, b: element.a };
+  const { port, state } = await fixture(t, members);
+  const local = stdio(t, port, true).call;
+  const peer = stdio(t, port, true).call;
+  const draft = await local(
+    'review_change',
+    partEdit(base, 'retype', 'a', 'Leaf'),
+  );
+  const renamed = await savePart(peer, base, 'rename', 'a', 'b');
+  members.a = randomUUID();
+  const next = await savePart(peer, renamed.commit, 'addition', 'a', 'Tree');
+  const onto = next.commit;
+  await local('commit_change', confirm(draft), /branch/);
+  const received = await peer('review_proposal', {
+    proposal: draft.proposal,
+    onto,
+  });
+  const fresh = await local('rebase_change', { review: draft.review, onto });
+  assert.equal(fresh.element, element.a);
+  assert.equal(
+    fresh.after,
+    next.text.replace('b : Garden::Tree', 'b : Garden::Leaf'),
+  );
+  assert.equal(received.element, fresh.element);
+  assert.equal(received.after, fresh.after);
+  assert.equal(state.published, 2);
+  const saved = await local('commit_change', confirm(fresh));
+  await peer('commit_change', confirm(received), /branch/);
+  await peer(
+    'review_revert',
+    { base: saved.commit, commit: renamed.commit },
+    /safely/,
+  );
+  assert.equal(state.published, 3);
+});
+
+test('part transfer refuses a mismatched rename or unrelated edit claiming the target UUID before review', async (t) => {
+  for (const rename of [true, false]) {
+    const { port, state } = await fixture(t, { ...element, b: element.a });
+    const local = stdio(t, port, true).call;
+    const peer = stdio(t, port, true).call;
+    const draft = await local(
+      'review_change',
+      partEdit(base, 'retype', 'a', 'Leaf'),
+    );
+    // Keep the endpoint review plausible while returning contradictory history.
+    state.afterReceipt = (_, changes) => {
+      changes[0].element = rename ? randomUUID() : element.a;
+    };
+    const onto = rename
+      ? (await savePart(peer, base, 'rename', 'a', 'b')).commit
+      : await advance(peer, base, [['height', '12']]);
+    const start = state.posts.length;
+    await local(
+      'rebase_change',
+      { review: draft.review, onto },
+      /different element/,
+    );
+    await peer(
+      'review_proposal',
+      { proposal: draft.proposal, onto },
+      /different element/,
+    );
+    assert.equal(state.posts.length, start);
+    assert.equal(state.published, 1);
+  }
+});
+
+test('part retype ABA blocks both a stale proposal and an earlier reversal', async (t) => {
+  const { port, state } = await fixture(t);
+  const local = stdio(t, port, true).call;
+  const peer = stdio(t, port, true).call;
+  const first = await savePart(peer, base, 'retype', 'a', 'Leaf');
+  const { reversal } = await peer('review_revert', {
+    base: first.commit,
+    commit: first.commit,
+  });
+  const draft = await local(
+    'review_change',
+    partEdit(first.commit, 'retype', 'a', 'Tree'),
+  );
+  const reset = await savePart(peer, first.commit, 'retype', 'a', 'Tree');
+  const latest = await savePart(peer, reset.commit, 'retype', 'a', 'Leaf');
+  const onto = latest.commit;
+  assert.equal(latest.text, first.text);
+  const start = state.posts.length;
+  await local('rebase_change', { review: draft.review, onto }, /later changes/);
+  await peer(
+    'review_proposal',
+    { proposal: draft.proposal, onto },
+    /later changes/,
+  );
+  await peer('review_proposal', { proposal: reversal, onto }, /unavailable/);
+  await local('review_revert', { base: onto, commit: first.commit }, /safely/);
+  assert.equal(state.posts.length, start);
+});
+
+test('parts sharing a type can be retyped independently and one change can be reverted', async (t) => {
+  const { port, state } = await fixture(t, { ...element, b: randomUUID() });
+  const local = stdio(t, port, true).call;
+  const peer = stdio(t, port, true).call;
+  const initial = await savePart(peer, base, 'addition', 'b', 'Tree');
+  const [a, b] = await Promise.all([
+    local('review_change', partEdit(initial.commit, 'retype', 'a', 'Leaf')),
+    peer('review_change', partEdit(initial.commit, 'retype', 'b', 'Leaf')),
+  ]);
+  assert.notEqual(a.element, b.element);
+  const first = await local('commit_change', confirm(a));
+  const fresh = await peer('rebase_change', {
+    review: b.review,
+    onto: first.commit,
+  });
+  assert.equal(fresh.element, b.element);
+  const merged = await peer('commit_change', confirm(fresh));
+  assert.equal(merged.text, initial.text.replaceAll('::Tree;', '::Leaf;'));
+  const reverse = await local('review_revert', {
+    base: merged.commit,
+    commit: first.commit,
+  });
+  const saved = await local('commit_change', confirm(reverse));
+  assert.equal(saved.text, b.after);
+  assert.equal(state.published, 4);
 });
 
 test('a later edit to the same field prevents transfer and selective revert', async (t) => {
@@ -1137,7 +1758,14 @@ test('rejected proposal identities cannot evict a writer at the gateway ticket l
   const onto = await advance(writer, base, [['height', '12']]);
   const pending = await writer('review_change', edit(onto, 'height', '13'));
   const start = state.posts.length;
-  const wrong = { ...proposal, element: element.height };
+  await receiver(
+    'review_proposal',
+    { proposal: { ...proposal, element: element.height }, onto },
+    /different element/,
+  );
+  assert.equal(state.posts.length, start);
+  // A UUID absent from the history still needs a ticket-free preview.
+  const wrong = { ...proposal, element: randomUUID() };
   for (let i = 0; i < 16; i++)
     await receiver(
       'review_proposal',
@@ -1268,18 +1896,152 @@ test('read-only comparison follows the exact ancestry, including edits that canc
     delta.changes.map((step) => step.newType),
     ['15', '8', '12', '13', '14', '15', '16'],
   );
+  const commits = delta.changes.map((step) => step.commit);
+  assert.deepEqual(delta.netChanges, [
+    {
+      element: element.width,
+      kind: 'attribute',
+      owner: 'Plot',
+      status: 'restored',
+      before: { name: 'width', value: '8' },
+      after: { name: 'width', value: '8' },
+      commits: commits.slice(0, 2),
+    },
+    {
+      element: element.height,
+      kind: 'attribute',
+      owner: 'Plot',
+      status: 'modified',
+      before: { name: 'height', value: '11' },
+      after: { name: 'height', value: '16' },
+      commits: commits.slice(2),
+    },
+  ]);
   const pair = await read('compare_model', {
     from: delta.changes[4].commit,
     base: head,
   });
   assert.equal(pair.changes.length, 2);
+  assert.deepEqual(pair.netChanges, [
+    {
+      ...delta.netChanges[1],
+      before: { name: 'height', value: '14' },
+      commits: commits.slice(-2),
+    },
+  ]);
   assert.equal(pair.before, source.replace('height = 11', 'height = 14'));
   const same = await read('compare_model', { from: head, base: head });
   assert.deepEqual(same.changes, []);
+  assert.deepEqual(same.netChanges, []);
   assert.equal(same.before, same.after);
   await read('compare_model', { from: randomUUID(), base: head }, /outside/);
   await read('compare_model', { from: base, base: randomUUID() }, /branch/);
   assert.equal(state.posts.length, posts);
+});
+
+test('comparison follows a renamed part through retyping and reuse of the old name', async (t) => {
+  const { port, state } = await fixture(t);
+  const writer = stdio(t, port, true).call;
+  const definition = randomUUID(),
+    added = randomUUID(),
+    count = randomUUID();
+  const steps = [
+    ['rename', 'a', 'b', element.a],
+    ['definition', 'Shrub', undefined, definition],
+    ['addition', 'a', 'Tree', added],
+    ['retype', 'b', 'Shrub', element.a.toUpperCase()],
+    ['attribute', 'count', '1', count],
+    ['value', 'count', '0', count],
+  ];
+  const commits = [];
+  for (const [kind, name, value, id] of steps) {
+    // This publisher normally assigns fixture IDs by name. Supply stable
+    // declaration IDs across a rename, just as the real gateway does.
+    state.element = id;
+    const review = await writer('review_change', {
+      base: commits.at(-1) ?? base,
+      kind,
+      name,
+      value,
+      owner: kind === 'definition' ? 'Garden' : 'Plot',
+    });
+    commits.push((await writer('commit_change', confirm(review))).commit);
+  }
+  const delta = await stdio(t, port).call('compare_model', {
+    from: base,
+    base: commits.at(-1),
+  });
+  assert.deepEqual(
+    delta.changes.map((step) => step.kind),
+    steps.map(([kind]) => kind),
+  );
+  assert.deepEqual(delta.netChanges, [
+    {
+      element: element.a,
+      kind: 'part',
+      owner: 'Plot',
+      status: 'modified',
+      before: { name: 'a', type: 'Tree' },
+      after: { name: 'b', type: 'Shrub' },
+      commits: [commits[0], commits[3]],
+    },
+    {
+      element: definition,
+      kind: 'definition',
+      owner: 'Garden',
+      status: 'added',
+      before: null,
+      after: { name: 'Shrub' },
+      commits: [commits[1]],
+    },
+    {
+      element: added,
+      kind: 'part',
+      owner: 'Plot',
+      status: 'added',
+      before: null,
+      after: { name: 'a', type: 'Tree' },
+      commits: [commits[2]],
+    },
+    {
+      element: count,
+      kind: 'attribute',
+      owner: 'Plot',
+      status: 'added',
+      before: null,
+      after: { name: 'count', value: '0' },
+      commits: commits.slice(-2),
+    },
+  ]);
+});
+
+test('comparison rejects conflicting identities across pages without returning a partial delta', async (t) => {
+  for (const [name, id] of [
+    ['height', randomUUID()],
+    ['width', element.height],
+  ]) {
+    const { port, state } = await fixture(t);
+    const writer = stdio(t, port, true).call;
+    state.element = id;
+    const first = await advance(writer, base, [[name, '10']]);
+    delete state.element;
+    const latest = await advance(writer, first, independentEdits.slice(0, 4));
+    const posts = state.posts.length;
+    const { result } = await stdio(t, port).rpc('tools/call', {
+      name: 'compare_model',
+      arguments: { from: base, base: latest },
+      _meta: modern,
+    });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.deepEqual(result.content, [
+      {
+        type: 'text',
+        text: 'Could not verify the local Flexo response. Check the gateway and import.',
+      },
+    ]);
+    assert.equal(state.posts.length, posts);
+  }
 });
 
 test('verify every page and reverse an independent change across the page boundary', async (t) => {
@@ -1420,6 +2182,7 @@ test('layout tools require explicit capability, view flag and closed arguments',
     'read_model',
     'get_history',
     'compare_model',
+    'find_type_usages',
     'read_view',
     'render_view',
     'compare_layout',

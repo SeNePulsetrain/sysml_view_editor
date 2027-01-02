@@ -196,8 +196,41 @@ async function collaborate(a, b, commit) {
 }
 
 async function exchange(preview, write, read, base, journal) {
-  const change = await preview('review_change', draft(base, 'width', '9'));
+  const usage = await read('find_type_usages', { base, type: 'Leaf' });
+  assert.deepEqual(
+    usage.direct.map((part) => [part.owner, part.name, part.type]),
+    [['Greenhouse', 'leaf', 'Leaf']],
+  );
+  assert.deepEqual(usage.indirect, []);
+  const plan = await preview('review_plan', {
+    base,
+    edits: [
+      {
+        kind: 'value',
+        owner: 'Greenhouse',
+        name: 'width',
+        value: { expected: '8', delta: '+1' },
+      },
+      { kind: 'value', owner: 'Greenhouse', name: 'height', value: '22' },
+    ],
+  });
+  assert.equal(
+    plan.previewText,
+    source.text
+      .replace('width = 8', 'width = 9')
+      .replace('height = 11', 'height = 22'),
+  );
+  assert.ok(!('review' in plan));
+  assert.equal((await read('read_model')).commit, base);
+  const change = await preview(
+    'review_change',
+    draft(base, 'width', { expected: '8', delta: '+1' }),
+  );
   const competing = await preview('review_change', draft(base, 'height', '22'));
+  assert.deepEqual(plan.proposals, [change.proposal, competing.proposal]);
+  console.log(
+    'PASS type usages and ticket-free two-target plan with unchanged head',
+  );
   await write('commit_change', confirm(change), /unavailable/);
   let head = base;
   for (const height of ['12', '13', '14', '15', '16']) {
@@ -231,6 +264,19 @@ async function exchange(preview, write, read, base, journal) {
     delta.changes.map((step) => step.newType),
     ['12', '13', '14', '15', '16', '9'],
   );
+  assert.deepEqual(
+    delta.netChanges.map((item) => [
+      item.before.name,
+      item.before.value,
+      item.after.value,
+      item.status,
+      item.commits.length,
+    ]),
+    [
+      ['height', '11', '16', 'modified', 5],
+      ['width', '8', '9', 'modified', 1],
+    ],
+  );
   const proposedUndo = await preview('review_revert', {
     base: saved.commit,
     commit: saved.commit,
@@ -260,6 +306,12 @@ async function exchange(preview, write, read, base, journal) {
     base: restored.commit,
   });
   assert.equal(history.before, history.after);
+  assert.equal(history.netChanges.length, 1);
+  assert.equal(history.netChanges[0].status, 'restored');
+  assert.deepEqual(history.netChanges[0].commits, [
+    saved.commit,
+    restored.commit,
+  ]);
   assert.deepEqual(
     history.changes.map((step) => step.newType),
     ['9', '8'],

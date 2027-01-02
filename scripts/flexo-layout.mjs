@@ -69,15 +69,25 @@ export async function previousLayout(root, key, text, history) {
 }
 
 async function current(directory) {
-  const files = await readdir(directory).catch((error) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
-  let head = 0;
-  for (const name of files) {
-    if (/^[1-9]\d*\.json$/.test(name))
-      head = Math.max(head, Number.parseInt(name, 10));
+  const files = await readdir(directory, { withFileTypes: true }).catch(
+    (error) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    },
+  );
+  let count = 0,
+    head = 0;
+  for (const entry of files) {
+    if (!/^\d+\.json$/i.test(entry.name)) continue;
+    const number = Number.parseInt(entry.name, 10);
+    if (!entry.isFile() || number < 1 || entry.name !== number + '.json')
+      throw unavailable();
+    count++;
+    head = Math.max(head, number);
   }
+  // With unique canonical positive numbers, count === head means no gaps.
+  // Never iterate to an arbitrarily large number found in a filename.
+  if (count !== head) throw unavailable();
   return head;
 }
 
@@ -89,6 +99,29 @@ async function load(directory, key, sourceHash, version, latest) {
   if (saved.version !== version || saved.latest !== version)
     throw unavailable();
   return checkedLayout({ ...saved, latest }, key, sourceHash);
+}
+
+// A readable head alone cannot establish that the intervening versions
+// can be replayed. Keep file handles and memory bounded even for long histories.
+async function verifiedRevision(directory, key, sourceHash, version, latest) {
+  if (!latest) return load(directory, key, sourceHash, 0, 0);
+  const batchSize = 8;
+  let selected, modelHash;
+  for (let first = 1; first <= latest; first += batchSize) {
+    const length = Math.min(batchSize, latest - first + 1);
+    const entries = await Promise.all(
+      Array.from({ length }, (_, i) =>
+        load(directory, key, sourceHash, first + i, latest),
+      ),
+    );
+    for (const entry of entries) {
+      modelHash ??= entry.presentation.modelHash;
+      if (entry.presentation.modelHash !== modelHash) throw unavailable();
+      if (entry.version === version) selected = entry;
+    }
+  }
+  if (!selected) throw unavailable();
+  return selected;
 }
 
 // Publish a fully flushed immutable revision. The link fails if another
@@ -132,7 +165,7 @@ export async function versionedLayout(root, route, text, body) {
     const latest = await current(directory);
     if (version > latest)
       throw new DrawingError(404, 'Unknown layout version.');
-    const saved = await load(
+    const saved = await verifiedRevision(
       directory,
       key,
       sourceHash,
