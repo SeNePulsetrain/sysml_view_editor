@@ -67,6 +67,109 @@
 .flexo-preview span {
   color: var(--sysml-muted);
 }
+.flexo-libraries {
+  font-size: 13px;
+  margin-top: 12px;
+}
+.flexo-libraries summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.flexo-libraries ul {
+  padding: 0;
+  list-style: none;
+  margin: 0;
+}
+.flexo-libraries li {
+  margin-top: 8px;
+  padding: 10px 12px;
+  background: var(--sysml-subtle);
+  border-radius: var(--sysml-control-radius);
+  display: grid;
+  gap: 4px;
+  grid-template-columns: auto minmax(0, 1fr);
+  font-size: 12px;
+}
+.flexo-libraries li small {
+  grid-column: 1/-1;
+  color: var(--sysml-muted);
+}
+.flexo-library-change {
+  color: var(--sysml-text);
+  margin-top: 14px;
+  border-top: 1px solid var(--sysml-border);
+  padding-top: 12px;
+}
+.flexo-library-change h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.flexo-library-change label {
+  margin: 10px 0 0;
+}
+.flexo-library-change form {
+  display: grid;
+  gap: 8px;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.flexo-library-change form :is(label, p, span) {
+  grid-column: 1/-1;
+}
+.flexo-library-change :is(input, select) {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: clamp(10px, 4.2vw - 4px, 12px);
+}
+.flexo-library-change select {
+  padding-inline: 8px 32px;
+}
+.flexo-library-change [role='alert'] {
+  color: var(--sysml-error);
+}
+.flexo-library-result {
+  margin-top: 14px;
+  border-radius: var(--sysml-control-radius);
+  background: var(--sysml-subtle);
+  padding: 12px;
+  scroll-margin-block: 20px 96px;
+}
+.flexo-library-result .has-diagnostics {
+  color: var(--sysml-warning);
+}
+.flexo-library-result table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  margin: 6px 0;
+}
+.flexo-library-result th:first-child {
+  text-align: left;
+}
+.flexo-library-result tbody th {
+  font-weight: normal;
+}
+.flexo-library-result th,
+.flexo-library-result td {
+  padding: 3px;
+}
+.flexo-library-result thead {
+  border-bottom: 1px solid var(--sysml-border);
+}
+.flexo-library-result details {
+  margin-top: 8px;
+}
+.flexo-library-result details p {
+  margin-top: 8px;
+}
+.flexo-library-result details strong {
+  text-transform: capitalize;
+}
+@media (max-width: 540px) {
+  .flexo-library-change form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .flexo-download {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

@@ -8,8 +8,8 @@ import {
   ModelSnapshotSchema,
   DocumentDefinitionSchema,
   readSourceDocuments,
-} from './schema';
-export { SourceDocumentsSchema, readModelSnapshot } from './schema';
+} from './schema.ts';
+export { SourceDocumentsSchema, readModelSnapshot } from './schema.ts';
 export type SourceDocument = ReadonlyData<Static<typeof SourceDocumentSchema>>;
 export type Diagnostic = ReadonlyData<Static<typeof DiagnosticSchema>>;
 export type SourceLocation = ReadonlyData<Static<typeof SourceLocationSchema>>;

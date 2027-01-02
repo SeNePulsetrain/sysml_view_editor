@@ -6,6 +6,10 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Open pinned project libraries in the read-only Flexo launcher or import a named offline source graph. Check a simulated version change against the complete source set.
+- Group MCP history by declaration, check intervening identities before transferring edits, locate uses of a local part type and preview independent edits together. Accept an integer adjustment only when the expected current value matches.
+- Prefer shorter moves into available gaps when resolving overlap. Check the entire recorded layout sequence before opening or appending revisions. Retry temporary Windows checkpoint file locks locally without repeating a server write.
+
 - Pass proposed moves between MCP clients for independent review against a saved overview or package. Keep layout approvals local to each client.
 - Compare saved overview and package positions over time in MCP. Preview undoing a single layout revision and preserve independent moves made since then. Verify a layout save at its own version if another client saves immediately afterwards.
 - Verify a recorded save at its own commit after a restart. Keep later edits pending explicit adoption and reject repeated commit IDs across transfer history regardless of letter case.

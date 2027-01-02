@@ -5,6 +5,7 @@ import {
   waitForLauncher,
   downloadProject,
   fillSource,
+  inspectModelElement,
   observeExplorations,
 } from './support';
 
@@ -18,6 +19,162 @@ const snapshotPath = `${branches}/${branch}/snapshot`;
 const text =
   'package Drawing {\n  part def Mark;\n  part def Canvas { part spot : Mark; }\n}\n';
 const snapshot = { project, branch, commit, count: 12, pages: 4, text };
+
+async function expectLibraryType(page: Page) {
+  await inspectModelElement(page, 'Drawing::Canvas::spot');
+  await expect(
+    page
+      .getByRole('complementary', { name: 'Properties' })
+      .getByText('Shapes::Mark', { exact: true }),
+  ).toBeVisible();
+}
+
+const library = {
+  project: '55555555-5555-4555-8555-555555555555',
+  commit: '66666666-6666-4666-8666-666666666666',
+};
+const assembly =
+  'package Drawing { private import Shapes::*; part def Canvas { part spot : Mark; } }';
+const shapes = 'package Shapes { part def Mark; }';
+const dependencies = {
+  usages: [library],
+  libraries: [
+    {
+      ...library,
+      documents: [{ name: 'generated.sysml', text: shapes }],
+      usages: [],
+    },
+  ],
+};
+test('ProjectUsage resolves imports against a frozen library and preserves both files offline', async ({
+  page,
+}) => {
+  const results = await observeExplorations(page);
+  const requests = await installGateway(page, (route) =>
+    route.fulfill({ json: { ...snapshot, text: assembly, dependencies } }),
+  );
+  await page.goto('/app');
+  await waitForLauncher(page);
+  await selectBranch(page);
+  const picker = page.getByRole('dialog');
+  const summary = picker.getByText('1 pinned library', { exact: true });
+  await expect(summary).toBeVisible();
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(picker).toContainText(library.project);
+  await expect(picker).toContainText(library.commit);
+  await button(page, 'Open local copy').click();
+  const canvas = page.getByRole('group', {
+    name: 'part def Canvas',
+    exact: true,
+  });
+  await expect(canvas).toBeVisible();
+  await expect
+    .poll(() =>
+      results.at(-1)?.correspondence.map((item) => item.subject.qualifiedName),
+    )
+    .toContain('Drawing::Canvas::spot');
+  await expectLibraryType(page);
+  const { bundle, buffer } = await downloadProject(page);
+  expect(bundle.documents).toEqual([
+    { name: 'generated.sysml', text: assembly },
+    {
+      name: `libraries/${library.project}/${library.commit}/generated.sysml`,
+      text: shapes,
+    },
+  ]);
+  expect(bundle.drafts).toEqual(bundle.documents);
+  await page.unroute('**/app');
+  await page.reload();
+  await waitForLauncher(page);
+  const choice = page.waitForEvent('filechooser');
+  await button(page, 'Open files or project').click();
+  await (
+    await choice
+  ).setFiles({
+    name: 'drawing.sysml-project.json',
+    mimeType: 'application/json',
+    buffer,
+  });
+  await expect(canvas).toBeVisible();
+  await expectLibraryType(page);
+  expect((await downloadProject(page)).bundle).toEqual(bundle);
+  expect(requests).toEqual([projects, branches, snapshotPath]);
+});
+test('ProjectUsage blocks a missing pin or a write capability without opening a partial project', async ({
+  page,
+}) => {
+  const replies = [
+    { dependencies: { ...dependencies, usages: [{ ...library, commit }] } },
+    { dependencies, canRename: true },
+    { dependencies, canAppend: true },
+  ];
+  await installGateway(page, (route) =>
+    route.fulfill({ json: { ...snapshot, ...replies.shift() } }),
+  );
+  await page.goto('/app');
+  await waitForLauncher(page);
+  await selectBranch(page);
+  const picker = page.getByRole('dialog');
+  for (let i = 0; i < 3; i++) {
+    if (i) await button(page, 'Retry').click();
+    await expect(picker.getByRole('alert')).toHaveText(
+      'Flexo returned incomplete or mismatched data.',
+    );
+    await expect(button(page, 'Open local copy')).toBeDisabled();
+  }
+  expect(replies).toHaveLength(0);
+  await button(page, 'Cancel').click();
+  await expect(button(page, 'Open from Flexo')).toBeFocused();
+});
+
+test('a pinned offline source graph opens named project files and resolves just the bound library', async ({
+  page,
+}) => {
+  const requests: string[] = [];
+  page.on('request', (req) => {
+    if (new URL(req.url()).pathname.startsWith('/flexo-api/'))
+      requests.push(req.url());
+  });
+  await page.goto('/app');
+  await waitForLauncher(page);
+  const documents = [
+    { name: 'src/canvas.sysml', text: assembly },
+    { name: 'docs/notes.sysml', text: 'package Notes {}' },
+  ];
+  const root = { project, commit };
+  const graph = {
+    root,
+    projects: [
+      {
+        ...library,
+        documents: [{ name: 'src/terms.sysml', text: shapes }],
+        usages: [],
+      },
+      { ...root, documents, usages: [library] },
+    ],
+  };
+  const choice = page.waitForEvent('filechooser');
+  await button(page, 'Open files or project').click();
+  await (
+    await choice
+  ).setFiles({
+    name: 'drawing.sysml-sources.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(graph)),
+  });
+  await expectLibraryType(page);
+  const { bundle } = await downloadProject(page);
+  expect(bundle.documents).toEqual([
+    ...documents,
+    {
+      name: `libraries/${library.project}/${library.commit}/src/terms.sysml`,
+      text: shapes,
+    },
+  ]);
+  expect(bundle.drafts).toEqual(bundle.documents);
+  expect(requests).toEqual([]);
+});
 
 function button(page: Page, name: string) {
   return page.getByRole('button', { name, exact: true });

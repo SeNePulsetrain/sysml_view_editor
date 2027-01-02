@@ -14,6 +14,7 @@ import {
   type FlexoSnapshot,
 } from './flexo-client';
 import { ViewPicker } from './FlexoViews';
+import { FlexoLibraryComparison } from './FlexoLibraryComparison';
 import type { SharedView } from './flexo-layout-client';
 import { flexoLabEnabled, FlexoSourceDownload } from './FlexoSourceDownload';
 import { FlexoImport } from './FlexoImport';
@@ -254,6 +255,44 @@ function Preview({ state, retry }: { state: State; retry: () => void }) {
   ) : null;
 }
 
+function LibraryPreview({ snapshot }: { snapshot: FlexoSnapshot }) {
+  const [previewKey, setPreviewKey] = useState(0);
+  const pins = snapshot.sources?.revisions.slice(1);
+  if (!pins?.length) return null;
+  return (
+    <details
+      className="flexo-libraries"
+      key={snapshot.commit}
+      onToggle={(event) => {
+        if (!event.currentTarget.open) setPreviewKey((key) => key + 1);
+      }}
+    >
+      <summary>
+        {pins.length === 1
+          ? '1 pinned library'
+          : pins.length + ' pinned libraries'}
+      </summary>
+      <p>
+        These versions open as local files. Editing them does not update the
+        libraries.
+      </p>
+      <ul>
+        {pins.map(({ project, commit }) => (
+          <li key={project}>
+            Project <code>{project}</code>
+            Commit <code>{commit}</code>
+            {snapshot.directLibraries &&
+              !snapshot.directLibraries.includes(project) && (
+                <small>Indirect library</small>
+              )}
+          </li>
+        ))}
+      </ul>
+      <FlexoLibraryComparison key={previewKey} snapshot={snapshot} />
+    </details>
+  );
+}
+
 function SnapshotDownload({
   snapshot,
   busy,
@@ -371,6 +410,7 @@ function FlexoForm({
         onChange={(next) => select({ project, branch: next })}
       />
       <Preview state={state} retry={() => select({ project, branch })} />
+      {snapshot && <LibraryPreview snapshot={snapshot} />}
       {labEnabled && snapshot?.update && (
         <CheckpointReview
           snapshot={snapshot}

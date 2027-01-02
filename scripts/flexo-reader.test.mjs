@@ -106,6 +106,17 @@ test('one branch read pins every element page and generated source to the same c
   );
 });
 
+test('ordinary reads cannot silently flatten a project that needs a library', async (t) => {
+  const mock = respond(
+    t,
+    Response.json(branch),
+    page({ ...element, '@type': 'ProjectUsage' }),
+    new Response('package Incomplete {}'),
+  );
+  await assert.rejects(open(), /ProjectUsage/);
+  assert.equal(mock.calls.length, 2);
+});
+
 test('rejects invalid endpoints, credentials, IDs and pre-cancelled operations before fetch', async (t) => {
   const mock = respond(t);
   for (const endpoint of [

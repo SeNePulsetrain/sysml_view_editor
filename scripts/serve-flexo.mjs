@@ -18,6 +18,9 @@ import {
   FlexoReaderError,
 } from './flexo-reader.mjs';
 
+import { checkoutWithLibraries } from './flexo-project-usage.mjs';
+import { usageInspector, usageRoute } from './flexo-usage-route.mjs';
+
 const host = '127.0.0.1';
 const build = fileURLToPath(new URL('../build/', import.meta.url));
 const types = {
@@ -281,16 +284,22 @@ async function serveProjects(res, config, options) {
   return send(res, 200, projects);
 }
 
-async function serveApi(req, res, config) {
+async function serveApi(req, res, config, inspect) {
   if (req.headers['x-flexo-client'] !== 'editor')
     return res.writeHead(403).end();
-  const { drawings } = config;
   const layout = config.viewDirectory && layoutRoute(req.url);
   if (layout) return serveLayout(req, res, config, layout);
-  const restricted = Boolean(drawings || config.drawing);
   if (req.method === 'POST') return serveDrawingPost(req, res, config);
   const controller = new AbortController();
   res.once('close', () => controller.abort());
+  const usage = inspect && usageRoute(req.url);
+  if (usage) return send(res, 200, await inspect(usage, controller.signal));
+  return serveRead(req, res, config, controller);
+}
+
+async function serveRead(req, res, config, controller) {
+  const { drawings } = config;
+  const restricted = Boolean(drawings || config.drawing);
   const options = { ...config, signal: controller.signal };
   if (req.url === '/flexo-api/projects')
     return serveProjects(res, config, options);
@@ -326,8 +335,14 @@ async function serveApi(req, res, config) {
       await drawing.history(controller.signal, Number(page ?? 1)),
     );
   }
-  const data = await checkout(options, project, branch);
+  const data = await openSnapshot(options, project, branch);
   return sendSnapshot(res, data, drawing, canShareViews(config, drawing));
+}
+
+function openSnapshot(options, project, branch) {
+  return options.projectUsage
+    ? checkoutWithLibraries(options, project, branch)
+    : checkout(options, project, branch);
 }
 
 function sendSnapshot(res, data, drawing, share) {
@@ -355,8 +370,14 @@ function sendSnapshot(res, data, drawing, share) {
 
 // The gateway is a local, single-user launcher, not a network proxy.
 export async function createFlexoServer(config, directory = build) {
+  if (
+    config.projectUsage &&
+    (config.drawing || config.drawings || config.imports)
+  )
+    throw new Error('ProjectUsage requires the read-only gateway.');
   if (!config.token)
     throw new Error('Set FLEXO_TOKEN before starting the local gateway.');
+  const inspect = config.projectUsage && usageInspector(config);
   const serveAsset = await assets(directory, config.imports === true);
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -387,7 +408,7 @@ export async function createFlexoServer(config, directory = build) {
           req.headers['sec-fetch-site'] !== 'same-origin'
         )
           return res.writeHead(403).end();
-        await serveApi(req, res, config);
+        await serveApi(req, res, config, inspect);
       } else await serveAsset(req.url.split('?')[0], req, res);
     } catch (error) {
       if (res.destroyed) return;
@@ -414,6 +435,7 @@ if (import.meta.main) {
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error('Invalid FLEXO_PORT.');
   const server = await createFlexoServer({
+    projectUsage: process.env.FLEXO_PROJECT_USAGE === '1',
     endpoint: process.env.FLEXO_URL,
     token: process.env.FLEXO_TOKEN,
     size: Number(process.env.FLEXO_PAGE_SIZE ?? 100),
