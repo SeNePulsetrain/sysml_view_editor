@@ -244,6 +244,8 @@ it('binds a named connection to both original usages before changing one endpoin
   ).not.toThrow();
   for (const bad of [
     { ...move, to: { ...move.to, usage: 'P::c' } },
+    { ...remove, to: { ...move.to, usage: 'P::c' } },
+    { ...remove, from: { ...move.from, usage: 'P::c' } },
     { ...move, change: { ...move.change, usage: 'P::b' } },
     { ...move, change: { ...move.change, usage: 'P::a', port: 'output' } },
   ])
