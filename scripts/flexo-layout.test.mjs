@@ -51,6 +51,55 @@ async function folder(t) {
   return pathToFileURL(dir + sep);
 }
 
+test('package layouts expose exactly the package, isolate versions and reject a foreign owner', async (t) => {
+  const root = await folder(t);
+  const url = path.replace('Plot/structure', 'Orchard/package');
+  const overview = layoutRoute(url);
+  assert.ok(overview);
+  const data = layoutDefinition(source, overview.key);
+  assert.equal(data.view, 'SharedViews::packageOverview');
+  assert.equal(data.documents[0].text, source);
+  assert.ok(
+    data.documents[1].text.includes(
+      'view packageOverview : GeneralView { expose Orchard; }',
+    ),
+  );
+  const reserved = layoutDefinition(source.replace('Orchard', 'SharedViews'), {
+    ...overview.key,
+    owner: 'SharedViews',
+  });
+  assert.equal(reserved.view, 'LocalViews::packageOverview');
+  assert.throws(() =>
+    layoutDefinition(source, { ...overview.key, owner: 'Plot' }),
+  );
+  await assert.rejects(
+    versionedLayout(root, layoutRoute(url.replace('Orchard', 'Plot')), source),
+    { status: 400 },
+  );
+  const body = layout(22);
+  await assert.rejects(versionedLayout(root, overview, source, body), {
+    status: 400,
+  });
+  body.presentation.sourceHash = digest(overview.key);
+  const saved = await versionedLayout(root, overview, source, body);
+  assert.equal(saved.version, 1);
+  assert.deepEqual(
+    await versionedLayout(root, layoutRoute(url + '/1'), source),
+    saved,
+  );
+  assert.equal((await versionedLayout(root, route, source)).latest, 0);
+  assert.equal(
+    (
+      await versionedLayout(
+        root,
+        layoutRoute(path.replace('structure', 'overview')),
+        source,
+      )
+    ).latest,
+    0,
+  );
+});
+
 test('layout versions preserve old positions and bind project, branch, revision, owner and kind', async (t) => {
   const root = await folder(t);
   const call = (query = path, body) =>

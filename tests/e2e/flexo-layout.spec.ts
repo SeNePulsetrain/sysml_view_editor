@@ -35,7 +35,7 @@ async function access(
   page: Page,
   revisions: ViewPresentation[],
   previous?: { after: string; prior: unknown },
-  overview = false,
+  diagram: 'structure' | 'overview' | 'package' = 'structure',
 ) {
   const posts: string[] = [];
   await page.route('**/app', async (route) => {
@@ -73,13 +73,12 @@ async function access(
           canShareViews: true,
         },
       });
-    if (overview && path === viewPath)
+    if (diagram !== 'structure' && path === viewPath)
       return route.fulfill({
         json: { ...key, latest: 0, version: 0, presentation: null },
       });
-    const url = overview
-      ? viewPath.replace('/structure', '/overview')
-      : viewPath;
+    const owner = diagram === 'package' ? 'Orchard' : 'Plot';
+    const url = viewPath.replace('Plot/structure', owner + '/' + diagram);
     expect(path.startsWith(url)).toBe(true);
     if (previous && path === viewPath + '/prior')
       return route.fulfill({ json: previous.prior });
@@ -98,7 +97,8 @@ async function access(
     return route.fulfill({
       json: {
         ...key,
-        kind: overview ? 'overview' : 'structure',
+        owner,
+        kind: diagram,
         latest: revisions.length,
         version,
         presentation: revisions[version - 1] ?? null,
@@ -123,10 +123,14 @@ async function access(
   });
   await picker.getByText('Shared views', { exact: true }).click();
   if (previous) return posts;
-  if (overview) {
+  if (diagram !== 'structure') {
     await picker
       .getByRole('combobox', { name: 'Diagram', exact: true })
-      .selectOption('overview');
+      .selectOption(diagram);
+    if (diagram === 'package')
+      await expect(
+        picker.getByRole('combobox', { name: 'Part definition' }),
+      ).toHaveCount(0);
     await button(page, 'Open shared view').click();
     await expect(
       page.getByRole('region', { name: 'Diagram', exact: true }),
@@ -181,6 +185,45 @@ test('Flexo shared view keeps a moved layout on reopen and sends no model change
       ),
     )
     .toEqual(position);
+  expect(reads).toEqual([]);
+});
+
+test('A package overview saves and reopens its own layout without writing model data', async ({
+  page,
+  context,
+}) => {
+  const versions: ViewPresentation[] = [];
+  const posts = await access(page, versions, undefined, 'package');
+  const pane = page.getByRole('region', { name: 'Diagram', exact: true });
+  await expect(pane).toContainText('Orchard');
+  await expect(pane).toContainText('Tree');
+  await expect(pane).toContainText('width');
+  await expect(button(page, 'Save to Flexo')).toHaveCount(0);
+  const position = await moveNode(page, diagramSymbol(page, 'n0'), {
+    x: 24,
+    y: 12,
+  });
+  const copy = (await downloadProject(page)).bundle;
+  expect(copy.documents[0]?.text).toBe(text);
+  expect(copy.documents[1]?.text).toContain('expose Orchard;');
+  const layout = copy.presentations['SharedViews::packageOverview'];
+  expect(Object.keys(layout!.positions)).toHaveLength(5);
+  await button(page, 'Save layout').click();
+  await expect(page.getByRole('dialog', { name: 'Save layout' })).toContainText(
+    'Orchard',
+  );
+  await button(page, 'Confirm layout').click();
+  await expect(page.getByRole('dialog', { name: 'Save layout' })).toBeHidden();
+  expect(posts).toEqual([
+    viewPath.replace('Plot/structure', 'Orchard/package'),
+  ]);
+  expect(versions).toEqual([layout]);
+  const reopened = await context.newPage();
+  const reads = await access(reopened, versions, undefined, 'package');
+  await expect
+    .poll(() => nodePosition(diagramSymbol(reopened, 'n0')))
+    .toEqual(position);
+  expect((await downloadProject(reopened)).bundle).toEqual(copy);
   expect(reads).toEqual([]);
 });
 
@@ -313,11 +356,95 @@ test('The previous layout can seed a later commit only after verified reconcilia
   expect((await downloadProject(page)).bundle.documents[0]?.text).toBe(after);
 });
 
+for (const scenario of ['returned', 'independent', 'interrupted'] as const) {
+  test(
+    'A shared package checks every intervening layout before combining moves: ' +
+      scenario,
+    async ({ page }) => {
+      const versions: ViewPresentation[] = [];
+      const posts = await access(page, versions, undefined, 'package');
+      const dialog = page.getByRole('dialog', {
+        name: 'Save layout',
+        exact: true,
+      });
+      const save = async () => {
+        await button(page, 'Save layout').click();
+        await button(page, 'Confirm layout').click();
+      };
+      await save();
+      await expect(dialog).toBeHidden();
+      const base = versions[0]!;
+      const [ours, theirs] = Object.keys(base.positions) as [string, string];
+      const moved = await moveNode(page, diagramSymbol(page, ours), {
+        x: 36,
+        y: 15,
+      });
+      const local = await downloadProject(page);
+      const intermediate = scenario === 'returned' ? ours : theirs;
+      const shifted = (id: string, amount: number) => ({
+        ...base,
+        positions: {
+          ...base.positions,
+          [id]: { ...base.positions[id]!, x: base.positions[id]!.x + amount },
+        },
+      });
+      versions.push(shifted(intermediate, 15), shifted(theirs, 40));
+      await save();
+      await expect(dialog.getByRole('alert')).toContainText('may have changed');
+      const historicalReads: string[] = [];
+      await page.route('**/views/**/Orchard/package/*', async (route) => {
+        const req = route.request();
+        expect(req.method()).toBe('GET');
+        historicalReads.push(new URL(req.url()).pathname);
+        if (scenario === 'interrupted') return route.abort();
+        return route.fallback();
+      });
+      await button(page, 'Compare moves').click();
+      if (scenario === 'independent') {
+        await button(page, 'Open combined layout').click();
+        await expect(dialog).toBeHidden();
+        await expect
+          .poll(() => nodePosition(diagramSymbol(page, ours)))
+          .toEqual(moved);
+        const combined = (await downloadProject(page)).bundle;
+        const view = 'SharedViews::packageOverview';
+        expect(combined.documents).toEqual(local.bundle.documents);
+        expect(combined.presentations[view]!.positions).toEqual({
+          ...versions[2]!.positions,
+          [ours]: local.bundle.presentations[view]!.positions[ours],
+        });
+        // The CSS transform rounds fractional pixels. Check the original
+        // precision in the export and the painted position separately.
+        const peer = versions[2]!.positions[theirs]!;
+        await expect
+          .poll(async () => {
+            const point = await nodePosition(diagramSymbol(page, theirs));
+            return Math.hypot(point.x - peer.x, point.y - peer.y);
+          })
+          .toBeLessThan(0.001);
+      } else {
+        await expect(dialog).toContainText(
+          scenario === 'returned' ? 'same symbol' : 'Could not compare',
+          { timeout: 5000 },
+        );
+        await expect(button(page, 'Open combined layout')).toHaveCount(0);
+        await page.keyboard.press('Escape');
+        await expect(button(page, 'Save layout')).toBeFocused();
+        expect((await downloadProject(page)).bundle).toEqual(local.bundle);
+      }
+      const route = viewPath.replace('Plot/structure', 'Orchard/package');
+      expect(historicalReads).toEqual([route + '/2']);
+      expect(posts).toEqual([route, route]);
+      expect(versions).toHaveLength(3);
+    },
+  );
+}
+
 test('Review independent overview moves after a layout conflict without a silent retry', async ({
   page,
 }) => {
   const versions: ViewPresentation[] = [];
-  const posts = await access(page, versions, undefined, true);
+  const posts = await access(page, versions, undefined, 'overview');
   async function save() {
     await button(page, 'Save layout').click();
     await button(page, 'Confirm layout').click();

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { transferLayout } from './layout-transfer';
+import {
+  maxLayoutSteps,
+  readLayoutSteps,
+  transferLayout,
+} from './layout-transfer';
 import type { LayoutRevision } from './shared-view';
 
 type Presentation = NonNullable<LayoutRevision['presentation']>;
@@ -32,9 +36,18 @@ const moved = (updates: Presentation['positions']) => ({
   positions: { ...start.positions, ...updates },
 });
 const local = moved({ n1: { x: 32.123456, y: 68 } });
-const current = revision(3, moved({ n2: { x: -2, y: 80 } }));
+const current = revision(2, moved({ n2: { x: -2, y: 80 } }));
 
 describe('shared overview layout transfer', () => {
+  it('combines independent package positions only inside the same package layout', () => {
+    const base = { ...revision(1), kind: 'package' as const, owner: 'Garden' };
+    const remote = { ...current, kind: 'package' as const, owner: 'Garden' };
+    const result = transferLayout(base, local, remote);
+    expect(result.kind).toBe('independent');
+    expect(
+      transferLayout(base, local, { ...remote, kind: 'overview' }).kind,
+    ).not.toBe('independent');
+  });
   it('combines disjoint moves in current symbol order without aliasing the inputs', () => {
     const before = revision(1);
     const remote = revision(4, {
@@ -46,7 +59,10 @@ describe('shared overview layout transfer', () => {
       },
     });
     const originals = structuredClone([before, local, remote]);
-    const result = transferLayout(before, local, remote);
+    const result = transferLayout(before, local, remote, [
+      { ...revision(2, moved({ n2: { x: 35, y: 65 } })), latest: 4 },
+      { ...revision(3, moved({ n2: { x: 45, y: 65 } })), latest: 4 },
+    ]);
     expect(result.kind).toBe('independent');
     if (result.kind !== 'independent') throw new Error('Expected a draft');
     const { positions } = result.presentation;
@@ -81,6 +97,109 @@ describe('shared overview layout transfer', () => {
       }),
     });
   });
+
+  it('refuses partial history and validates every intermediate identity and symbol set', () => {
+    const base = revision(1);
+    const final = revision(4, current.presentation);
+    const two = { ...revision(2, moved({ n2: { x: -2, y: 18 } })), latest: 4 };
+    const three = {
+      ...revision(3, moved({ n0: { x: 0, y: 8 }, n2: { x: -2, y: 18 } })),
+      latest: 4,
+    };
+    expect(transferLayout(base, local, final, [two, three])).toEqual({
+      kind: 'independent',
+      presentation: moved({
+        n1: { x: 32.123456, y: 68 },
+        n2: { x: -2, y: 80 },
+      }),
+    });
+    for (const history of [
+      [],
+      [two],
+      [three, two],
+      [two, two],
+      [two, { ...three, latest: 5 }],
+      [{ ...two, owner: 'Other' }, three],
+      [{ ...two, branch: '22222222-2222-4222-8222-222222222223' }, three],
+      [{ ...two, presentation: null }, three],
+      [
+        two,
+        { ...three, presentation: { ...start, modelHash: 'c'.repeat(64) } },
+      ],
+      [
+        two,
+        { ...three, presentation: { ...start, sourceHash: 'c'.repeat(64) } },
+      ],
+      [
+        two,
+        {
+          ...three,
+          presentation: { ...start, positions: { n1: { x: 1, y: 2 } } },
+        },
+      ],
+      [two, { ...three, presentation: moved({ n2: { x: Number.NaN, y: 2 } }) }],
+    ])
+      expect(transferLayout(base, local, final, history)).toEqual({
+        kind: 'unsupported',
+      });
+  });
+
+  it('recognizes a restored move as a conflict but never rewrites an already matching position', () => {
+    const base = revision(1);
+    const step = { ...revision(2, moved({ n1: { x: 2, y: 3 } })), latest: 3 };
+    expect(transferLayout(base, local, revision(3), [step])).toEqual({
+      kind: 'conflict',
+      symbols: ['n1'],
+    });
+    expect(transferLayout(base, local, revision(3, local), [step])).toEqual({
+      kind: 'same',
+    });
+  });
+
+  it('reads at most the missing 63 versions between a base and the 64th successor', async () => {
+    const base = revision(1);
+    const final = revision(base.version + maxLayoutSteps);
+    const calls: number[] = [];
+    const read = async (version: number) => {
+      calls.push(version);
+      return {
+        ...revision(version, moved({ n0: { x: -version, y: 4 } })),
+        latest: final.version,
+      };
+    };
+    const signal = new AbortController().signal;
+    expect(await readLayoutSteps(base, current, read, signal)).toEqual([]);
+    await expect(
+      readLayoutSteps(base, revision(final.version + 1), read, signal),
+    ).rejects.toThrow();
+    expect(calls).toEqual([]);
+    const steps = await readLayoutSteps(base, final, read, signal);
+    expect(calls).toEqual(Array.from({ length: 63 }, (_, i) => i + 2));
+    expect(transferLayout(base, local, final, steps)).toEqual({
+      kind: 'independent',
+      presentation: local,
+    });
+  });
+
+  it('stops reading if the layout advances, a version is missing or the signal is cancelled', async () => {
+    for (const cause of ['changed', 'gap', 'abort']) {
+      const controller = new AbortController();
+      const calls: number[] = [];
+      const read = async (version: number) => {
+        calls.push(version);
+        if (cause === 'abort') controller.abort();
+        return {
+          ...revision(cause === 'gap' ? version + 1 : version),
+          latest: cause === 'changed' ? 6 : 5,
+        };
+      };
+      await expect(
+        readLayoutSteps(revision(1), revision(5), read, controller.signal),
+      ).rejects.toThrow();
+      expect(calls).toEqual([2]);
+    }
+  });
+
   it('conflicts on the entire point, even when the editors changed different axes', () => {
     const left = moved({
       n0: { x: 0, y: 15 },

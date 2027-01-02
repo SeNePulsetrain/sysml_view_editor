@@ -6,7 +6,18 @@ This log starts with the December 15, 2026 deployment. It tracks changes on `dev
 
 <!-- Add new entries here. Move only the changes included in a verified deployment. -->
 
+- Pass proposed moves between MCP clients for independent review against a saved overview or package. Keep layout approvals local to each client.
+- Compare saved overview and package positions over time in MCP. Preview undoing a single layout revision and preserve independent moves made since then. Verify a layout save at its own version if another client saves immediately afterwards.
+- Verify a recorded save at its own commit after a restart. Keep later edits pending explicit adoption and reject repeated commit IDs across transfer history regardless of letter case.
+- Pass a selective undo between MCP clients by reference. Verify the original change and obtain a fresh review on the receiving client before saving.
+- Protect pending Flexo saves when a checkpoint is missing or belongs to another import. Reject a commit that differs from its parent only in UUID letter case.
+- Check an incoming MCP proposal's existing element before requesting a ticket. Keep verified older history available across shorter comparisons on the same head.
+- Check intermediate layout revisions in browser and MCP comparisons. A peer moving a symbol back to its original position can no longer hide a competing edit.
+- Check up to 64 verified changes before transferring a browser draft that went stale before its first review. Keep the four-commit limit for a rejected confirmation.
+- Open and save a shared package overview in the Flexo lab. Preview an arrangement for multiple definitions and shared types with the MCP layout tools.
 - Support the Windows tar and npm launchers during engine preparation and audit checks. Keep source watching active when the checkout sits inside a parent sandbox directory.
+- Verify a received MCP save against the model history when another writer advances the branch before readback. Return the original saved revision and identify the newer head separately.
+- Compare Flexo revisions and pass a single model proposal between MCP clients for independent review. Follow up to 64 verified changes during a rebase and stop on conflicting edits, including edits later reversed.
 - Let a warm Flexo tab reuse its versioned semantic engine during a gateway interruption. Keep API responses and model files out of the browser cache.
 - Let a review-only MCP client preview and rebase changes without publishing them or displacing another client's pending approval.
 - Wrap long overview names within their nodes. Offer a reviewed MCP layout that centers a parent over one row of children and checks the rendered labels.

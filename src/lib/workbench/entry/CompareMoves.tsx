@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '$lib/ui/primitives/button';
 import type { ViewPresentation } from '$lib/workspace/views';
-import { transferLayout } from './layout-transfer';
+import { readLayoutSteps, transferLayout } from './layout-transfer';
 import { exchangeLayout, type SharedView } from './flexo-layout-client';
 import type { LayoutRevision } from './shared-view';
 
@@ -32,7 +32,7 @@ export function CompareMoves({
   useEffect(() => () => pending.current?.abort(), []);
   const { snapshot, revision } = shared;
   if (
-    revision.kind !== 'overview' ||
+    revision.kind === 'structure' ||
     !revision.version ||
     revision.version !== revision.latest
   )
@@ -47,8 +47,14 @@ export function CompareMoves({
     setChecking(true);
     try {
       const current = await exchangeLayout(snapshot, revision, signal);
+      const intermediate = await readLayoutSteps(
+        revision,
+        current,
+        (version) => exchangeLayout(snapshot, revision, signal, version),
+        signal,
+      );
       if (signal.aborted) return;
-      const result = transferLayout(revision, preview, current);
+      const result = transferLayout(revision, preview, current, intermediate);
       if (result.kind === 'unsupported') throw new Error();
       if (result.kind === 'conflict') {
         setMessage(

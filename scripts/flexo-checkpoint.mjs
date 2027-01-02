@@ -182,6 +182,60 @@ function validateSave(data) {
   return data;
 }
 
+function sameDestination(expected, next) {
+  assert.ok(
+    expected.name === next.name &&
+      expected.project === next.project &&
+      expected.branch === next.branch,
+    'Unrelated checkpoint destination',
+  );
+}
+
+function advanced(next, commit, tag) {
+  return next.commit.toLowerCase() !== commit.toLowerCase() && next.tag !== tag;
+}
+
+function verifyImportIntent(intent, next) {
+  sameDestination(intent, next);
+  assert.ok(
+    next.version === 2 &&
+      next.importText === intent.text &&
+      next.commit === next.seed &&
+      advanced(next, intent.initial, intent.tag),
+    'Unrelated pending import',
+  );
+}
+
+function verifyReplacement(previous, next) {
+  sameDestination(previous, next);
+  assert.ok(
+    previous.version === next.version &&
+      previous.seed === next.seed &&
+      previous.importText === next.importText,
+    'Unexpected checkpoint origin',
+  );
+  if (previous.version === 2)
+    assert.ok(
+      advanced(next, previous.commit, previous.tag),
+      'Expected a new import revision',
+    );
+}
+
+function verifyCleanup(entry, saved) {
+  // A rejected request leaves the original checkpoint in place. A verified
+  // save replaces it before cleanup. Preserve the intent in any other state.
+  assert.ok(
+    saved?.version === 2 &&
+      saved.project === entry.project &&
+      saved.branch === entry.branch &&
+      (saved.commit === entry.commit
+        ? saved.tag === entry.tag
+        : advanced(saved, entry.commit, entry.tag) &&
+          saved.editable === entry.text),
+    'Unexpected checkpoint during save cleanup',
+  );
+}
+
 function changeLog(dir, load) {
   const file = new URL('pending-change.json', dir);
   async function pendingChange() {
@@ -211,8 +265,12 @@ function changeLog(dir, load) {
     });
     return data;
   }
-  async function finishChange(entry) {
+  async function finishChange(entry, expected) {
     assert.deepEqual(await pendingChange(), entry, 'Unexpected pending change');
+    const saved = await load();
+    if (expected)
+      assert.deepEqual(saved, expected, 'Checkpoint changed during recovery');
+    verifyCleanup(entry, saved);
     await unlink(file);
   }
   return { pendingChange, beginChange, finishChange };
@@ -241,7 +299,11 @@ export function checkpoint(
   const intent = new URL('pending-import.json', dir);
   async function load() {
     const data = await readPrivate(file);
-    return data === undefined ? undefined : validate(data);
+    if (data !== undefined) return validate(data);
+    assert.ok(
+      (await log.pendingChange()) === undefined,
+      'Missing checkpoint for pending change',
+    );
   }
   async function begin({ name, project, branch }, { head, tag }, text) {
     assert.equal(await load(), undefined);
@@ -267,28 +329,31 @@ export function checkpoint(
   const log = changeLog(dir, load);
   async function save(next, previous, pendingChange) {
     validate(next);
-    if (previous?.version === 2) {
-      assert.deepEqual(
-        await log.pendingChange(),
-        pendingChange,
-        'Unexpected pending change',
-      );
-      if (pendingChange) {
-        assert.ok(
-          pendingChange.project === previous.project &&
-            pendingChange.branch === previous.branch &&
-            pendingChange.commit === previous.commit &&
-            pendingChange.tag === previous.tag &&
-            pendingChange.text === next.editable,
-          'Unrelated pending change',
-        );
-      }
-    }
-    if (previous)
+    if (previous) {
       assert.deepEqual(
         await load(),
         previous,
         'Another session changed the checkpoint',
+      );
+      verifyReplacement(previous, next);
+    } else {
+      const initial = await pending();
+      if (initial) verifyImportIntent(initial, next);
+    }
+    assert.deepEqual(
+      await log.pendingChange(),
+      pendingChange,
+      'Unexpected pending change',
+    );
+    if (pendingChange)
+      assert.ok(
+        previous?.version === 2 &&
+          pendingChange.project === previous.project &&
+          pendingChange.branch === previous.branch &&
+          pendingChange.commit === previous.commit &&
+          pendingChange.tag === previous.tag &&
+          pendingChange.text === next.editable,
+        'Unrelated pending change',
       );
     const temp = new URL(randomUUID() + '.tmp', dir);
     await writeFile(temp, JSON.stringify(next), {

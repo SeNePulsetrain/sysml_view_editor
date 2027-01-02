@@ -521,13 +521,19 @@ function followMember(
 // Bound the history work per request. Each step needs two projections and
 // an independent graph check before it can become the next comparison base.
 export const maxTransferSteps = 4;
+export const maxHistoryPages = 16;
 
 export function transferSequence(
   base: string,
   local: string,
   steps: readonly string[],
+  scope: 'request' | 'verified-history' = 'request',
 ): Transfer | undefined {
-  if (!steps.length || steps.length > maxTransferSteps) return;
+  const limit =
+    scope === 'verified-history'
+      ? maxHistoryPages * maxTransferSteps
+      : maxTransferSteps;
+  if (!steps.length || steps.length > limit) return;
   let proposal: Transfer | undefined;
   let previous = base;
   for (const current of steps) {

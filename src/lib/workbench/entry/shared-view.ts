@@ -8,13 +8,18 @@ const id = Type.String({
   pattern: '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$',
 });
 const sequence = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+export const LayoutKindSchema = Type.Union([
+  Type.Literal('structure'),
+  Type.Literal('overview'),
+  Type.Literal('package'),
+]);
 const key = Type.Object(
   {
     project: id,
     branch: id,
     commit: id,
     owner: Type.String({ pattern: identifier.source }),
-    kind: Type.Union([Type.Literal('structure'), Type.Literal('overview')]),
+    kind: LayoutKindSchema,
   },
   closed,
 );
@@ -50,20 +55,33 @@ export function layoutDefinition(
   choice: Pick<LayoutKey, 'owner' | 'kind'>,
 ) {
   const model = parseStructure(text);
-  if (!model || !model.owners.includes(choice.owner))
-    throw new Error('Choose a definition in the current model.');
+  const whole = choice.kind === 'package';
+  if (
+    !model ||
+    (whole
+      ? model.packageName !== choice.owner
+      : !model.owners.includes(choice.owner))
+  )
+    throw new Error(
+      whole
+        ? 'Choose the current package.'
+        : 'Choose a definition in the current model.',
+    );
   const container =
     model.packageName === 'SharedViews' ? 'LocalViews' : 'SharedViews';
   const type =
     choice.kind === 'structure' ? 'InterconnectionView' : 'GeneralView';
-  const scope = model.packageName + '::' + choice.owner;
+  const scope = whole
+    ? model.packageName
+    : model.packageName + '::' + choice.owner;
+  const name = whole ? 'packageOverview' : choice.kind;
   const viewText = `package ${container} {
     private import StandardViewDefinitions::*;
-    view ${choice.kind} : ${type} { expose ${scope}; }
+    view ${name} : ${type} { expose ${scope}; }
 }
 `;
   return {
-    view: container + '::' + choice.kind,
+    view: container + '::' + name,
     documents: [
       { name: 'generated.sysml', text },
       { name: 'views.sysml', text: viewText },

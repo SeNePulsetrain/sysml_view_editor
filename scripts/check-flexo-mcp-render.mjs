@@ -56,4 +56,55 @@ async function run() {
   );
 }
 
-if (import.meta.main) await run();
+async function packageOverview() {
+  const sample = {
+    ...model,
+    text: `package Orchard {
+    part def Plot {
+        part apple : Orchard::Tree;
+        part plum : Orchard::Tree;
+        attribute width = 8;
+    }
+    part def Tree {
+        part branch : Orchard::Branch;
+        attribute height = 11;
+    }
+    part def Branch {
+        attribute count = 8;
+    }
+}
+`,
+  };
+  const client = {
+    async layout(key, _signal, _version, body) {
+      assert.equal(body, undefined);
+      return { ...key, version: 0, latest: 0, presentation: null };
+    },
+  };
+  const session = viewSession(client, async () => sample, assert.fail);
+  const selection = { base: sample.commit, owner: 'Orchard', kind: 'package' };
+  const proposal = await session.review(
+    { ...selection, version: 0, moves: [], arrange: 'align-package' },
+    signal,
+  );
+  assert.equal(proposal.symbols.length, 10);
+  assert.equal(proposal.quality.measuredLabels, 9);
+  assert.equal(proposal.quality.measuredPaths, 9);
+  assert.equal(proposal.quality.count, 0);
+  assert.ok(proposal.moves.length > 0);
+  assert.ok(proposal.png.length > 1000);
+  const targets = proposal.edges
+    .filter((edge) => edge.kind === 'typing')
+    .map((edge) => edge.to);
+  assert.equal(targets.length, 3);
+  assert.equal(new Set(targets).size, 2);
+  assert.equal((await session.read('read_view', selection, signal)).version, 0);
+  console.log(
+    'PASS package overview with a shared type and three levels of definitions without saving',
+  );
+}
+
+if (import.meta.main) {
+  await run();
+  await packageOverview();
+}

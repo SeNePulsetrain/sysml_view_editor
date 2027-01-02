@@ -26,7 +26,7 @@ const unavailable = () =>
 
 export function layoutRoute(url) {
   const match =
-    /^\/flexo-api\/projects\/([a-f0-9-]{36})\/branches\/([a-f0-9-]{36})\/views\/([a-f0-9-]{36})\/([A-Za-z_]\w{0,63})\/(structure|overview)(?:\/(prior|[1-9]\d{0,14}))?$/.exec(
+    /^\/flexo-api\/projects\/([a-f0-9-]{36})\/branches\/([a-f0-9-]{36})\/views\/([a-f0-9-]{36})\/([A-Za-z_]\w{0,63})\/(structure|overview|package)(?:\/(prior|[1-9]\d{0,14}))?$/.exec(
       url,
     );
   if (!match) return;

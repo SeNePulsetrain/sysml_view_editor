@@ -115,7 +115,7 @@ async function open(page, files, { view, documents }, presentation) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   await page.addInitScript(observe, {
     view,
-    overview: view.endsWith('::overview'),
+    overview: view.endsWith('::overview') || view.endsWith('::packageOverview'),
   });
   await page.goto(origin + '/app');
   const [dialog] = await Promise.all([
@@ -292,7 +292,7 @@ export async function renderView(definition, presentation, labels, signal) {
     const pane = await open(page, files, definition, presentation);
     const scene = await pane.evaluate(readScene);
     const geometry =
-      labels.kind === 'overview'
+      labels.kind === 'overview' || labels.kind === 'package'
         ? await pane.evaluate(measureEdges)
         : undefined;
     const positions = verified(scene, presentation);

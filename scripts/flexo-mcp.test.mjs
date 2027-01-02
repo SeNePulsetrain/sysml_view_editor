@@ -105,9 +105,19 @@ async function fixture(t) {
     async (before, text) => {
       const edit = structureChange(before.text, text);
       assert.ok(edit);
-      return { ...edit, text, element: element[edit.newName] ?? randomUUID() };
+      return {
+        ...edit,
+        text,
+        element: element[edit.oldName ?? edit.newName] ?? randomUUID(),
+      };
     },
   );
+  async function publish(data, res) {
+    const receipt = await session.confirm(data);
+    if (state.drop) return res.destroy();
+    await state.afterReceipt?.(receipt, changes);
+    return res.end(JSON.stringify(receipt));
+  }
   function history(page = 1) {
     return {
       ...state.head,
@@ -136,6 +146,12 @@ async function fixture(t) {
     if (post) state.posts.push(req.url);
     if (await state.intercept?.(req.url, res, data)) return;
     try {
+      const historyPath = route + '/' + branch + '/history?page=';
+      if (req.url.startsWith(historyPath)) {
+        const page = Number(req.url.slice(historyPath.length));
+        assert.ok(Number.isInteger(page) && page > 1 && page <= 16);
+        return res.end(JSON.stringify(history(page)));
+      }
       switch (req.url) {
         case '/flexo-api/projects':
           return res.end(
@@ -158,8 +174,6 @@ async function fixture(t) {
           );
         case route + '/' + branch + '/history':
           return res.end(JSON.stringify(history()));
-        case route + '/' + branch + '/history?page=2':
-          return res.end(JSON.stringify(history(2)));
         case '/flexo-api/preview': {
           const preview = await session.preview(data);
           assert.equal(Object.hasOwn(preview, 'ticket'), false);
@@ -174,11 +188,8 @@ async function fixture(t) {
             ),
           );
         }
-        case '/flexo-api/commit': {
-          const receipt = await session.confirm(data);
-          if (state.drop) return res.destroy();
-          return res.end(JSON.stringify(receipt));
-        }
+        case '/flexo-api/commit':
+          return await publish(data, res);
         default:
           assert.fail('Unexpected endpoint');
       }
@@ -202,7 +213,7 @@ const edit = (base, name, value) => ({
 });
 const confirm = ({ review, base }) => ({ review, base, confirm: true });
 
-test('legacy initialize and current discovery default to two read-only tools', async (t) => {
+test('legacy initialize and current discovery default to three read-only tools', async (t) => {
   const { port, state } = await fixture(t);
   const { rpc, send, call } = stdio(t, port);
   assert.equal((await rpc('tools/list')).error.code, -32002);
@@ -216,7 +227,7 @@ test('legacy initialize and current discovery default to two read-only tools', a
   const listing = await rpc('tools/list');
   assert.deepEqual(
     listing.result.tools.map((tool) => tool.name),
-    ['read_model', 'get_history'],
+    ['read_model', 'get_history', 'compare_model'],
   );
   const discover = await rpc('server/discover', { _meta: modern });
   assert.deepEqual(discover.result.supportedVersions, ['2026-07-28']);
@@ -277,13 +288,18 @@ test('review-only sessions can inspect proposals, but never publish a model or l
     [
       'read_model',
       'get_history',
+      'compare_model',
       'review_change',
       'review_revert',
       'rebase_change',
+      'review_proposal',
       'read_view',
       'render_view',
+      'compare_layout',
       'review_layout',
       'rebase_layout',
+      'review_layout_revert',
+      'review_layout_proposal',
     ],
   );
   const draft = await call('review_change', edit(base, 'width', '9'));
@@ -335,9 +351,11 @@ test('review-only without view tools never enables writes or rendering', async (
     [
       'read_model',
       'get_history',
+      'compare_model',
       'review_change',
       'review_revert',
       'rebase_change',
+      'review_proposal',
     ],
   );
   assert.throws(() => labTools({ alias, writable: true, reviewOnly: true }));
@@ -522,6 +540,8 @@ test('discard oversized and malformed frames, then accept the next complete requ
 test('validate every supported edit against the same source without saving', async (t) => {
   const { port, state } = await fixture(t);
   const { call, rpc } = stdio(t, port, true);
+  const preview = stdio(t, port, false, false, true).call;
+  const receiver = stdio(t, port, true).call;
   const cases = [
     ['definition', 'Garden', 'Seed', undefined, 'part def Seed;'],
     ['addition', 'Plot', 'b', 'Tree', 'part b : Garden::Tree;'],
@@ -540,6 +560,29 @@ test('validate every supported edit against the same source without saving', asy
       value,
     });
     assert.ok(review.after.includes(line));
+    const previousTicket = state.ticket;
+    const start = state.posts.length;
+    const transferred = await preview('review_proposal', {
+      proposal: review.proposal,
+      onto: base,
+    });
+    assert.equal(transferred.rebasedAcross, 0);
+    assert.equal(transferred.after, review.after);
+    assert.deepEqual(transferred.proposal, review.proposal);
+    assert.equal(state.ticket, previousTicket);
+    assert.deepEqual(state.posts.slice(start), ['/flexo-api/preview']);
+    const accepted = await receiver('review_proposal', {
+      proposal: review.proposal,
+      onto: base,
+    });
+    assert.equal(accepted.after, review.after);
+    assert.deepEqual(accepted.proposal, review.proposal);
+    assert.deepEqual(
+      state.posts.slice(start + 1),
+      review.proposal.element
+        ? ['/flexo-api/preview', '/flexo-api/review']
+        : ['/flexo-api/review'],
+    );
     if (previous) await call('commit_change', confirm(previous), /unavailable/);
     previous = review;
   }
@@ -555,6 +598,75 @@ test('validate every supported edit against the same source without saving', asy
   };
   await call('commit_change', confirm(previous), /branch/);
   assert.equal(state.published, 0);
+});
+
+async function competingSave(t, count, tamper) {
+  const { port, state } = await fixture(t);
+  const a = stdio(t, port, true).call;
+  const b = stdio(t, port, true).call;
+  const reviewed = await a('review_change', edit(base, 'width', '9'));
+  const commits = [];
+  state.afterReceipt = async (receipt, changes) => {
+    state.afterReceipt = undefined;
+    commits.push(receipt.commit);
+    for (let i = 0; i < count; i++) {
+      const draft = await b(
+        'review_change',
+        edit(commits.at(-1), 'height', String(12 + i)),
+      );
+      const saved = await b('commit_change', confirm(draft));
+      commits.push(saved.commit);
+    }
+    tamper?.(receipt, changes.at(-1));
+  };
+  return { a, state, reviewed, commits };
+}
+
+test('a later writer can advance the branch before readback without losing the exact save receipt', async (t) => {
+  for (const count of [1, 5]) {
+    const { a, state, reviewed, commits } = await competingSave(t, count);
+    const saved = await a('commit_change', confirm(reviewed));
+    assert.equal(saved.commit, commits[0]);
+    assert.equal(saved.text, reviewed.after);
+    assert.equal(saved.newerHead, commits.at(-1));
+    assert.equal(saved.changesSinceSave, count);
+    const latest = await a('read_model');
+    assert.equal(latest.commit, saved.newerHead);
+    assert.notEqual(latest.text, saved.text);
+    assert.equal(latest.blocked, false);
+    await a('commit_change', confirm(reviewed), /unavailable/);
+    const next = await a('review_change', edit(latest.commit, 'width', '10'));
+    assert.equal(next.before, latest.text);
+    assert.equal(state.published, count + 1);
+    assert.equal(
+      state.posts.filter((p) => p.endsWith('/commit')).length,
+      count + 1,
+    );
+  }
+});
+
+test('reject a mismatched receipt, parent or reviewed identity during concurrent readback', async (t) => {
+  for (const tamper of [
+    (receipt) => {
+      receipt.commit = randomUUID();
+    },
+    (_, saved) => {
+      saved.parent = randomUUID();
+    },
+    (_, saved) => {
+      saved.element = randomUUID();
+    },
+    (_, saved) => {
+      saved.after = source;
+    },
+  ]) {
+    const { a, state, reviewed } = await competingSave(t, 1, tamper);
+    await a('commit_change', confirm(reviewed), /uncertain/);
+    assert.equal((await a('read_model')).blocked, true);
+    await a('commit_change', confirm(reviewed), /Do not retry/);
+    assert.equal(state.published, 2);
+    assert.equal(state.posts.filter((p) => p.endsWith('/commit')).length, 2);
+  }
 });
 
 test('wrong receipt, unverified readback or a lost commit reply always block further writes', async (t) => {
@@ -609,6 +721,567 @@ test('cancellation never sends a late response or lets another write race the in
   input.end();
   assert.deepEqual(state.posts, []);
 });
+async function advance(writer, head, edits) {
+  for (const [member, value] of edits) {
+    const review = await writer('review_change', edit(head, member, value));
+    head = (await writer('commit_change', confirm(review))).commit;
+  }
+  return head;
+}
+
+const independentEdits = Array.from({ length: 5 }, (_, i) => [
+  'height',
+  String(12 + i),
+]);
+
+test('a reversal reference crosses clients and pages without carrying a ticket or an earlier approval', async (t) => {
+  const { port, state } = await fixture(t);
+  const preview = stdio(t, port, false, false, true).call;
+  const writer = stdio(t, port, true).call;
+  const original = await advance(writer, base, [['width', '9']]);
+  const offered = await preview('review_revert', {
+    base: original,
+    commit: original,
+  });
+  const reference = {
+    project,
+    branch,
+    base: original,
+    kind: 'revert',
+    commit: original,
+    element: element.width,
+  };
+  assert.deepEqual(offered.reversal, reference);
+  assert.equal(Object.hasOwn(offered, 'proposal'), false);
+  const onto = await advance(writer, original, independentEdits);
+  const start = state.posts.length;
+  const fresh = await writer('review_proposal', {
+    proposal: offered.reversal,
+    onto,
+  });
+  assert.equal(fresh.rebasedAcross, 5);
+  assert.deepEqual(fresh.reversal, { ...reference, base: onto });
+  assert.equal(fresh.after, source.replace('height = 11', 'height = 16'));
+  assert.equal(fresh.before, state.head.text);
+  assert.notEqual(fresh.review, offered.review);
+  assert.deepEqual(state.posts.slice(start), [
+    '/flexo-api/preview',
+    '/flexo-api/review',
+  ]);
+  await writer('commit_change', confirm(offered), /unavailable/);
+  await writer('rebase_change', { review: fresh.review, onto }, /revert again/);
+  assert.equal(state.published, 6);
+  const result = await writer('commit_change', confirm(fresh));
+  assert.equal(result.text, fresh.after);
+  assert.equal(state.published, 7);
+  const latest = await preview('compare_model', {
+    from: onto,
+    base: result.commit,
+  });
+  assert.equal(latest.changes.length, 1);
+  assert.equal(latest.changes[0].element, element.width);
+});
+
+test('a reversal reference fits 63 later commits but a 64th puts the original beyond page sixteen', async (t) => {
+  const { port, state } = await fixture(t);
+  const writer = stdio(t, port, true).call;
+  const preview = stdio(t, port, false, false, true).call;
+  const original = await advance(writer, base, [['width', '9']]);
+  const { reversal } = await preview('review_revert', {
+    base: original,
+    commit: original,
+  });
+  const onto = await advance(
+    writer,
+    original,
+    Array.from({ length: 63 }, (_, i) => ['height', String(12 + i)]),
+  );
+  const pages = [];
+  state.intercept = (path) => {
+    if (path.includes('/history'))
+      pages.push(Number(path.split('page=')[1] ?? 1));
+  };
+  const expected = Array.from({ length: 16 }, (_, i) => i + 1);
+  const last = await writer('review_proposal', { proposal: reversal, onto });
+  assert.equal(last.rebasedAcross, 63);
+  assert.equal(last.reversal.commit, original);
+  assert.equal(last.after, source.replace('height = 11', 'height = 74'));
+  assert.deepEqual(pages, expected);
+
+  const next = await advance(writer, onto, [['height', '75']]);
+  pages.length = 0;
+  const start = state.posts.length;
+  await writer(
+    'review_proposal',
+    { proposal: last.reversal, onto: next },
+    /reversal is unavailable/,
+  );
+  assert.deepEqual(pages, expected);
+  assert.equal(state.posts.length, start);
+  assert.equal(state.published, 65);
+});
+
+test('a reversal relayed by a review-only client needs fresh approval from the third client', async (t) => {
+  const { port, state } = await fixture(t);
+  const sender = stdio(t, port, true).call;
+  const relay = stdio(t, port, false, false, true).call;
+  const receiver = stdio(t, port, true).call;
+  const original = await advance(sender, base, [['width', '9']]);
+  const offered = await sender('review_revert', {
+    base: original,
+    commit: original,
+  });
+  const middle = await advance(receiver, original, [['height', '12']]);
+  const start = state.posts.length;
+  const forwarded = await relay('review_proposal', {
+    proposal: offered.reversal,
+    onto: middle,
+  });
+  assert.equal(forwarded.rebasedAcross, 1);
+  assert.deepEqual(forwarded.reversal, { ...offered.reversal, base: middle });
+  assert.deepEqual(state.posts.slice(start), ['/flexo-api/preview']);
+
+  const head = await advance(receiver, middle, [['height', '13']]);
+  const fresh = await receiver('review_proposal', {
+    proposal: forwarded.reversal,
+    onto: head,
+  });
+  assert.equal(fresh.rebasedAcross, 1);
+  assert.deepEqual(fresh.reversal, { ...offered.reversal, base: head });
+  assert.equal(fresh.before, state.head.text);
+  assert.equal(fresh.after, source.replace('height = 11', 'height = 13'));
+  const checked = state.posts.length;
+  for (const prior of [offered, forwarded]) {
+    assert.notEqual(fresh.review, prior.review);
+    await receiver(
+      'commit_change',
+      { ...confirm(prior), base: head },
+      /unavailable/,
+    );
+  }
+  assert.equal(state.posts.length, checked);
+  const saved = await receiver('commit_change', confirm(fresh));
+  assert.equal(saved.text, fresh.after);
+  await receiver('commit_change', confirm(fresh), /unavailable/);
+  assert.deepEqual(state.posts.slice(checked), ['/flexo-api/commit']);
+  assert.equal(state.published, 4);
+});
+
+test('a reversal reference must identify the branch, ancestor, original change and exact element', async (t) => {
+  const { port, state } = await fixture(t);
+  const { call: writer, rpc } = stdio(t, port, true);
+  const original = await advance(writer, base, [['width', '9']]);
+  const onto = await advance(writer, original, [['height', '12']]);
+  const { reversal } = await writer('review_revert', {
+    base: onto,
+    commit: original,
+  });
+  assert.ok(reversal);
+  const start = state.posts.length;
+  const args = { proposal: reversal, onto };
+  for (const other of [
+    { project: randomUUID() },
+    { branch: randomUUID() },
+    { element: element.height },
+    { commit: randomUUID() },
+    { base },
+    { base: randomUUID() },
+    { commit: onto },
+  ]) {
+    await writer(
+      'review_proposal',
+      { ...args, proposal: { ...reversal, ...other } },
+      /branch|reversal/,
+    );
+  }
+  for (const extra of [
+    { ticket: randomUUID() },
+    { review: randomUUID() },
+    { revertText: source },
+  ]) {
+    const reply = await rpc('tools/call', {
+      _meta: modern,
+      name: 'review_proposal',
+      arguments: { ...args, proposal: { ...reversal, ...extra } },
+    });
+    assert.equal(reply.error.code, -32602);
+  }
+  await writer(
+    'review_proposal',
+    { proposal: reversal, onto: original },
+    /branch/,
+  );
+  assert.equal(state.posts.length, start);
+});
+
+test('a reversal reference never reinstates a superseded value even after a later restoration', async (t) => {
+  const { port, state } = await fixture(t);
+  const writer = stdio(t, port, true).call;
+  const original = await advance(writer, base, [['width', '9']]);
+  const { reversal } = await writer('review_revert', {
+    base: original,
+    commit: original,
+  });
+  assert.ok(reversal);
+  const onto = await advance(writer, original, [
+    ['width', '15'],
+    ['width', '9'],
+  ]);
+  const start = state.posts.length;
+  await writer('review_proposal', { proposal: reversal, onto }, /reversal/);
+  assert.equal(state.posts.length, start);
+  assert.equal(state.published, 3);
+});
+
+test('rebase verifies a second page and requires a fresh approval for the exact combined change', async (t) => {
+  const { port, state } = await fixture(t);
+  const a = stdio(t, port, true).call;
+  const b = stdio(t, port, true).call;
+  const draft = await a('review_change', edit(base, 'width', '9'));
+  const onto = await advance(b, base, independentEdits);
+  const fresh = await a('rebase_change', { review: draft.review, onto });
+  assert.equal(fresh.base, onto);
+  assert.equal(fresh.rebasedAcross, 5);
+  assert.equal(fresh.before, source.replace('height = 11', 'height = 16'));
+  assert.equal(fresh.after, fresh.before.replace('width = 8', 'width = 9'));
+  assert.equal(fresh.element, draft.element);
+  assert.notEqual(fresh.review, draft.review);
+  await a('commit_change', confirm(draft), /unavailable/);
+  assert.equal(state.published, 5);
+  const saved = await a('commit_change', confirm(fresh));
+  assert.equal(saved.text, fresh.after);
+  assert.equal(state.published, 6);
+});
+
+test('a same-field match must belong to the proposal target before calling it a duplicate', async (t) => {
+  const { port, state } = await fixture(t);
+  const proposer = stdio(t, port, false, false, true).call;
+  const receiver = stdio(t, port, true).call;
+  const { proposal } = await proposer(
+    'review_change',
+    edit(base, 'width', '9'),
+  );
+  const onto = await advance(receiver, base, [['width', '9']]);
+  const start = state.posts.length;
+  await receiver(
+    'review_proposal',
+    { proposal: { ...proposal, element: element.height }, onto },
+    /different element/,
+  );
+  await receiver('review_proposal', { proposal, onto }, /already saved/);
+  assert.equal(state.posts.length, start);
+});
+
+test('a duplicate edit followed by a reversal is never reported as the current result or replayed', async (t) => {
+  const { port, state } = await fixture(t);
+  const writer = stdio(t, port, true).call;
+  const other = stdio(t, port, true).call;
+  const pending = await writer('review_change', edit(base, 'width', '9'));
+  const onto = await advance(other, base, [
+    ['width', '9'],
+    ['width', '8'],
+  ]);
+  const start = state.posts.length;
+  await writer('commit_change', confirm(pending), /branch/);
+  await writer(
+    'rebase_change',
+    { review: pending.review, onto },
+    /later changes/,
+  );
+  await writer(
+    'review_proposal',
+    { proposal: pending.proposal, onto },
+    /later changes/,
+  );
+  assert.equal(state.posts.length, start);
+  assert.equal(state.head.text, source);
+  assert.equal(state.published, 2);
+});
+
+test('rebase refuses an edit changed and restored on the older page before unrelated edits', async (t) => {
+  const { port, state } = await fixture(t);
+  const a = stdio(t, port, false, false, true).call;
+  const b = stdio(t, port, true).call;
+  const draft = await a('review_change', edit(base, 'width', '9'));
+  const onto = await advance(b, base, [
+    ['width', '10'],
+    ['width', '8'],
+    ...independentEdits,
+  ]);
+  const posts = state.posts.length;
+  await a('rebase_change', { review: draft.review, onto }, /conflicts/);
+  assert.equal(state.posts.length, posts);
+  assert.equal(state.head.text, source.replace('height = 11', 'height = 16'));
+});
+
+test('a different head on the second history page invalidates rebase before review', async (t) => {
+  const { port, state } = await fixture(t);
+  const a = stdio(t, port, true).call;
+  const b = stdio(t, port, true).call;
+  const draft = await a('review_change', edit(base, 'width', '9'));
+  const onto = await advance(b, base, independentEdits);
+  let requested = false;
+  state.intercept = (url, res) => {
+    if (!url.endsWith('/history?page=2')) return;
+    requested = true;
+    res.writeHead(409).end();
+    return true;
+  };
+  const posts = state.posts.length;
+  await a('rebase_change', { review: draft.review, onto }, /branch/);
+  assert.ok(requested);
+  assert.equal(state.posts.length, posts);
+});
+
+test('the last verified page can rebase a preview but no seventeenth page is requested', async (t) => {
+  const { port, state } = await fixture(t);
+  const writer = stdio(t, port, true).call;
+  const preview = stdio(t, port, false, false, true).call;
+  const older = stdio(t, port, false, false, true).call;
+  const original = await older('review_change', edit(base, 'width', '10'));
+  const next = await advance(writer, base, [['height', '12']]);
+  const pending = await preview('review_change', edit(next, 'width', '9'));
+  const changes = Array.from({ length: 64 }, (_, i) => [
+    'height',
+    String(13 + i),
+  ]);
+  const onto = await advance(writer, next, changes);
+  const pages = [];
+  state.intercept = (url) => {
+    if (url.includes('/history'))
+      pages.push(Number(url.split('page=')[1] ?? 1));
+  };
+  const expectedPages = Array.from({ length: 16 }, (_, i) => i + 1);
+  const before = state.posts.length;
+  await older('rebase_change', { review: original.review, onto }, /outside/);
+  assert.deepEqual(pages, expectedPages);
+  assert.equal(state.posts.length, before);
+  pages.length = 0;
+  const fresh = await preview('rebase_change', {
+    review: pending.review,
+    onto,
+  });
+  assert.equal(fresh.rebasedAcross, 64);
+  assert.equal(
+    fresh.after,
+    source
+      .replace('height = 11', 'height = 76')
+      .replace('width = 8', 'width = 9'),
+  );
+  assert.deepEqual(pages, expectedPages);
+  assert.deepEqual(state.posts.slice(before), ['/flexo-api/preview']);
+  await writer('commit_change', confirm(fresh), /unavailable/);
+  assert.equal(state.published, 65);
+});
+
+test('a writable client reconstructs a preview on a verified newer head and never imports an approval', async (t) => {
+  const { port, state } = await fixture(t);
+  const preview = stdio(t, port, false, false, true).call;
+  const writer = stdio(t, port, true).call;
+  const other = stdio(t, port, true).call;
+  const proposed = await preview('review_change', edit(base, 'width', '9'));
+  const proposal = proposed.proposal;
+  assert.deepEqual(proposal, {
+    project,
+    branch,
+    base,
+    element: element.width,
+    kind: 'value',
+    owner: 'Plot',
+    oldName: 'width',
+    newName: 'width',
+    oldType: '8',
+    newType: '9',
+  });
+  const onto = await advance(other, base, independentEdits);
+  await writer('commit_change', confirm(proposed), /unavailable/);
+  const start = state.posts.length;
+  const accepted = await writer('review_proposal', { proposal, onto });
+  assert.deepEqual(state.posts.slice(start), [
+    '/flexo-api/preview',
+    '/flexo-api/review',
+  ]);
+  assert.equal(accepted.base, onto);
+  assert.notEqual(accepted.review, proposed.review);
+  assert.equal(accepted.rebasedAcross, 5);
+  assert.equal(accepted.before, state.head.text);
+  assert.equal(
+    accepted.after,
+    state.head.text.replace('width = 8', 'width = 9'),
+  );
+  assert.equal(state.published, 5);
+  const saved = await writer('commit_change', confirm(accepted));
+  assert.equal(saved.text, accepted.after);
+  assert.equal(state.published, 6);
+  await writer(
+    'review_proposal',
+    { proposal, onto: saved.commit },
+    /already saved/,
+  );
+  const reverse = await writer('review_revert', {
+    base: saved.commit,
+    commit: saved.commit,
+  });
+  assert.equal(Object.hasOwn(reverse, 'proposal'), false);
+});
+
+test('rejected proposal identities cannot evict a writer at the gateway ticket limit', async (t) => {
+  const { port, state } = await fixture(t);
+  const proposer = stdio(t, port, false, false, true).call;
+  const writer = stdio(t, port, true).call;
+  const receiver = stdio(t, port, true).call;
+  const { proposal } = await proposer(
+    'review_change',
+    edit(base, 'width', '9'),
+  );
+  const onto = await advance(writer, base, [['height', '12']]);
+  const pending = await writer('review_change', edit(onto, 'height', '13'));
+  const start = state.posts.length;
+  const wrong = { ...proposal, element: element.height };
+  for (let i = 0; i < 16; i++)
+    await receiver(
+      'review_proposal',
+      { proposal: wrong, onto },
+      /different element/,
+    );
+  const actions = state.posts.slice(start);
+  const saved = await writer('commit_change', confirm(pending));
+  assert.equal(saved.text, pending.after);
+  assert.equal(state.published, 2);
+  assert.deepEqual(actions, Array(16).fill('/flexo-api/preview'));
+});
+
+test('a writable handoff needs a ticket-free identity check and checks the issued review again', async (t) => {
+  for (const mode of ['unavailable', 'wrong identity', 'stale']) {
+    const { port, state } = await fixture(t);
+    const proposer = stdio(t, port, false, false, true).call;
+    const receiver = stdio(t, port, true).call;
+    const { proposal } = await proposer(
+      'review_change',
+      edit(base, 'width', '9'),
+    );
+    const start = state.posts.length;
+    state.intercept = (path, res) => {
+      if (mode === 'unavailable' && path.endsWith('/preview'))
+        return res.writeHead(404).end();
+      if (!path.endsWith('/review')) return;
+      if (mode === 'stale') return res.writeHead(412).end();
+      if (mode === 'wrong identity')
+        return res.end(
+          JSON.stringify({
+            ...proposal,
+            commit: base,
+            ticket: randomUUID(),
+            element: element.height,
+          }),
+        );
+    };
+    const error =
+      mode === 'unavailable'
+        ? /Could not verify/
+        : mode === 'stale'
+          ? /branch/
+          : /different element/;
+    await receiver('review_proposal', { proposal, onto: base }, error);
+    assert.deepEqual(
+      state.posts.slice(start),
+      mode === 'unavailable'
+        ? ['/flexo-api/preview']
+        : ['/flexo-api/preview', '/flexo-api/review'],
+    );
+    assert.equal(state.published, 0);
+  }
+});
+
+test('refuse foreign, inconsistent or conflicting proposals and never accept a ticket', async (t) => {
+  const { port, state } = await fixture(t);
+  const preview = stdio(t, port, false, false, true).call;
+  const { call, rpc } = stdio(t, port, true);
+  const { proposal } = await preview('review_change', edit(base, 'width', '9'));
+  assert.ok(proposal);
+  const posts = state.posts.length;
+  for (const changed of [{ project: randomUUID() }, { branch: randomUUID() }]) {
+    await call(
+      'review_proposal',
+      { proposal: { ...proposal, ...changed }, onto: base },
+      /project or branch/,
+    );
+  }
+  for (const changed of [
+    { oldType: '6' },
+    { newName: 'height' },
+    { element: null },
+  ]) {
+    await call(
+      'review_proposal',
+      { proposal: { ...proposal, ...changed }, onto: base },
+      /supported/,
+    );
+  }
+  for (const forbidden of [
+    { ticket: randomUUID() },
+    { review: randomUUID() },
+    { before: source },
+    { confirm: true },
+  ]) {
+    const reply = await rpc('tools/call', {
+      _meta: modern,
+      name: 'review_proposal',
+      arguments: { proposal: { ...proposal, ...forbidden }, onto: base },
+    });
+    assert.equal(reply.error.code, -32602);
+  }
+  assert.equal(state.posts.length, posts);
+  await call(
+    'review_proposal',
+    { proposal: { ...proposal, element: randomUUID() }, onto: base },
+    /different element/,
+  );
+  const onto = await advance(call, base, [
+    ['width', '15'],
+    ['width', '8'],
+  ]);
+  await call('review_proposal', { proposal, onto: base }, /branch/);
+  await call('review_proposal', { proposal, onto }, /conflicts/);
+  assert.equal(state.published, 2);
+});
+
+test('read-only comparison follows the exact ancestry, including edits that cancel out', async (t) => {
+  const { port, state } = await fixture(t);
+  const read = stdio(t, port).call;
+  const writer = stdio(t, port, true).call;
+  const head = await advance(writer, base, [
+    ['width', '15'],
+    ['width', '8'],
+    ...independentEdits,
+  ]);
+  const posts = state.posts.length;
+  const delta = await read('compare_model', { from: base, base: head });
+  assert.equal(delta.before, source);
+  assert.equal(delta.after, state.head.text);
+  assert.equal(delta.from, base);
+  assert.equal(delta.commit, head);
+  assert.equal(delta.changes.length, 7);
+  assert.equal(delta.changes[0].parent, base);
+  assert.equal(delta.changes.at(-1).commit, head);
+  assert.deepEqual(
+    delta.changes.map((step) => step.newType),
+    ['15', '8', '12', '13', '14', '15', '16'],
+  );
+  const pair = await read('compare_model', {
+    from: delta.changes[4].commit,
+    base: head,
+  });
+  assert.equal(pair.changes.length, 2);
+  assert.equal(pair.before, source.replace('height = 11', 'height = 14'));
+  const same = await read('compare_model', { from: head, base: head });
+  assert.deepEqual(same.changes, []);
+  assert.equal(same.before, same.after);
+  await read('compare_model', { from: randomUUID(), base: head }, /outside/);
+  await read('compare_model', { from: base, base: randomUUID() }, /branch/);
+  assert.equal(state.posts.length, posts);
+});
+
 test('verify every page and reverse an independent change across the page boundary', async (t) => {
   const { port, state } = await fixture(t);
   const { call } = stdio(t, port, true);
@@ -644,6 +1317,97 @@ test('verify every page and reverse an independent change across the page bounda
   assert.equal(state.published, 6);
 });
 
+test('a short comparison preserves the path to a verified reversal on page three', async (t) => {
+  const { port, state } = await fixture(t);
+  const writer = stdio(t, port, true).call;
+  const first = await advance(writer, base, [['width', '9']]);
+  const head = await advance(
+    writer,
+    first,
+    Array.from({ length: 8 }, (_, i) => ['height', String(12 + i)]),
+  );
+  const newest = await writer('get_history');
+  await writer('get_history', { base: head, page: 2 });
+  const older = await writer('get_history', { base: head, page: 3 });
+  assert.equal(older.changes[0].commit, first);
+  const delta = await writer('compare_model', {
+    from: newest.changes[0].parent,
+    base: head,
+  });
+  assert.equal(delta.changes.length, 1);
+  const revert = await writer('review_revert', {
+    base: head,
+    page: 3,
+    commit: first,
+  });
+  assert.equal(revert.after, source.replace('height = 11', 'height = 19'));
+  assert.equal(state.published, 9);
+});
+
+test('a repeated page cannot silently replace a previously verified identity at the same head', async (t) => {
+  const { port, state } = await fixture(t);
+  const writer = stdio(t, port, true).call;
+  const commit = await advance(writer, base, [['width', '9']]);
+  await writer('get_history');
+  const after = state.head.text;
+  const altered = {
+    ...structureChange(source, after),
+    commit,
+    parent: base,
+    element: element.height,
+    before: source,
+    after,
+    revertText: source,
+  };
+  state.intercept = (path, res) => {
+    if (path.endsWith('/history'))
+      return res.end(
+        JSON.stringify({ ...state.head, more: false, changes: [altered] }),
+      );
+  };
+  await writer('get_history', { base: commit }, /branch/);
+  assert.equal(state.published, 1);
+});
+
+test('layout handoff accepts only a bounded proposal with no approval or ticket', () => {
+  const digest = 'a'.repeat(64);
+  const target = {
+    project,
+    branch,
+    base,
+    version: 1,
+    kind: 'package',
+    owner: 'Garden',
+    sourceHash: digest,
+    modelHash: digest,
+    layoutHash: digest,
+    moves: [{ symbol: 'n1', x: 10, y: 15 }],
+  };
+  const accepts = (options, extra = {}) =>
+    labTools({ alias, ...options }).accepts('review_layout_proposal', {
+      proposal: { ...target, ...extra },
+      onto: 1,
+    });
+  const receiver = { reviewOnly: true, views: true };
+  assert.ok(accepts(receiver));
+  assert.ok(accepts({ writable: true, views: true }));
+  assert.ok(!accepts({ views: true }));
+  assert.ok(!accepts({ writable: true }));
+  for (const invalid of [
+    { version: 0 },
+    { kind: 'structure' },
+    { review: randomUUID() },
+    { ticket: randomUUID() },
+    { confirm: true },
+    { layoutHash: 'missing' },
+    { moves: [] },
+    { moves: Array(65).fill(target.moves[0]) },
+    { moves: [{ ...target.moves[0], x: 1e8 }] },
+  ]) {
+    assert.ok(!accepts(receiver, invalid));
+  }
+});
+
 test('layout tools require explicit capability, view flag and closed arguments', async (t) => {
   const { port, state } = await fixture(t);
   const args = { base, owner: 'Plot', kind: 'overview' };
@@ -655,12 +1419,34 @@ test('layout tools require explicit capability, view flag and closed arguments',
   assert.deepEqual(await verbs(rpc), [
     'read_model',
     'get_history',
+    'compare_model',
     'read_view',
     'render_view',
+    'compare_layout',
   ]);
   assert.ok(!(await verbs(stdio(t, port, true).rpc)).includes('save_layout'));
   const enabled = stdio(t, port, true, true);
   assert.ok((await verbs(enabled.rpc)).includes('save_layout'));
+  const listed = (await rpc('tools/list', { _meta: modern })).result.tools;
+  assert.equal(
+    listed.find((t) => t.name === 'compare_layout').annotations.readOnlyHint,
+    true,
+  );
+  for (const [client, name, fields] of [
+    [rpc, 'review_layout_revert', { revision: 2 }],
+    [rpc, 'compare_layout', { from: 0 }],
+    [rpc, 'compare_layout', { from: 1, kind: 'structure' }],
+    [enabled.rpc, 'review_layout_revert', { revision: 1 }],
+    [enabled.rpc, 'review_layout_revert', { revision: 2, confirm: true }],
+    [enabled.rpc, 'review_layout_revert', { revision: 2, kind: 'structure' }],
+  ]) {
+    const reply = await client('tools/call', {
+      _meta: modern,
+      name,
+      arguments: { ...args, version: 2, ...fields },
+    });
+    assert.equal(reply.error.code, -32602);
+  }
   for (const fields of [
     { url: 'http://example.invalid' },
     { path: '../private' },

@@ -2,13 +2,13 @@
 // checkpoint, gateway URL or project identifier as input.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, mkdtempDisposable, writeFile } from 'node:fs/promises';
 import { sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { launchDrawing } from './serve-drawing.mjs';
+import { launchDrawing, createDrawing } from './serve-drawing.mjs';
 import { localConverter } from './flexo-convert.mjs';
-import { checkout } from './flexo-reader.mjs';
+import { checkout, readCommitInfo } from './flexo-reader.mjs';
 import { checkpoint } from './flexo-checkpoint.mjs';
 import { inspectImport } from '../src/lib/workbench/entry/import-source.ts';
 
@@ -39,7 +39,8 @@ async function seed(port) {
   return send('confirm', { ticket });
 }
 
-export function connectMcpProbe(port, views) {
+export function connectMcpProbe(port, views, access = 'write') {
+  assert.ok(['read', 'preview', 'write'].includes(access));
   const env = {};
   if (views)
     for (const key of [
@@ -61,7 +62,13 @@ export function connectMcpProbe(port, views) {
       '--input-type=module',
       '-e',
       "import {serveFlexoMcp} from './scripts/flexo-mcp.mjs'; await serveFlexoMcp(" +
-        JSON.stringify({ alias, port, writable: true, views }) +
+        JSON.stringify({
+          alias,
+          port,
+          writable: access === 'write',
+          reviewOnly: access === 'preview',
+          views,
+        }) +
         ');',
     ],
     {
@@ -100,7 +107,15 @@ export function connectMcpProbe(port, views) {
       return;
     }
     assert.ok(!reply.result.isError);
-    if (['render_view', 'review_layout', 'rebase_layout'].includes(name)) {
+    if (
+      [
+        'render_view',
+        'review_layout',
+        'rebase_layout',
+        'review_layout_revert',
+        'review_layout_proposal',
+      ].includes(name)
+    ) {
       const image = reply.result.content[1];
       assert.equal(image.type, 'image');
       assert.equal(image.mimeType, 'image/png');
@@ -180,6 +195,81 @@ async function collaborate(a, b, commit) {
   return latest;
 }
 
+async function exchange(preview, write, read, base, journal) {
+  const change = await preview('review_change', draft(base, 'width', '9'));
+  const competing = await preview('review_change', draft(base, 'height', '22'));
+  await write('commit_change', confirm(change), /unavailable/);
+  let head = base;
+  for (const height of ['12', '13', '14', '15', '16']) {
+    const next = await write('review_change', draft(head, 'height', height));
+    head = (await write('commit_change', confirm(next))).commit;
+  }
+  const proposal = change.proposal;
+  const reviewed = await write('review_proposal', { proposal, onto: head });
+  assert.equal(reviewed.rebasedAcross, 5);
+  assert.equal(
+    reviewed.after,
+    source.text
+      .replace('width = 8', 'width = 9')
+      .replace('height = 11', 'height = 16'),
+  );
+  await preview(
+    'review_proposal',
+    { proposal: competing.proposal, onto: head },
+    /conflict/,
+  );
+  const previous = await journal.load();
+  const saved = await write('commit_change', confirm(reviewed));
+  const confirmed = await journal.load();
+  assert.equal(previous.commit, head);
+  assert.equal(confirmed.commit, saved.commit);
+  assert.equal(saved.text, reviewed.after);
+  const delta = await read('compare_model', { from: base, base: saved.commit });
+  assert.equal(delta.before, source.text);
+  assert.equal(delta.after, saved.text);
+  assert.deepEqual(
+    delta.changes.map((step) => step.newType),
+    ['12', '13', '14', '15', '16', '9'],
+  );
+  const proposedUndo = await preview('review_revert', {
+    base: saved.commit,
+    commit: saved.commit,
+  });
+  await write('commit_change', confirm(proposedUndo), /unavailable/);
+  const undo = await write('review_proposal', {
+    proposal: proposedUndo.reversal,
+    onto: saved.commit,
+  });
+  assert.equal(undo.reversal.commit, saved.commit);
+  assert.notEqual(undo.review, proposedUndo.review);
+  assert.equal(undo.after, proposedUndo.after);
+  assert.equal(undo.rebasedAcross, 0);
+  const restored = await write('commit_change', confirm(undo));
+  assert.equal(
+    restored.text,
+    source.text.replace('height = 11', 'height = 16'),
+  );
+  assert.notEqual(restored.commit, head);
+  await write(
+    'review_proposal',
+    { proposal, onto: restored.commit },
+    /already saved/,
+  );
+  const history = await read('compare_model', {
+    from: head,
+    base: restored.commit,
+  });
+  assert.equal(history.before, history.after);
+  assert.deepEqual(
+    history.changes.map((step) => step.newType),
+    ['9', '8'],
+  );
+  console.log(
+    'PASS three clients, proposal over five commits, conflict refusal, read-only comparison and independently reviewed selective undo',
+  );
+  return { restored, restart: { previous, confirmed, reviewed } };
+}
+
 async function shareViews(a, b, base) {
   const view = { base, owner: 'Greenhouse', kind: 'overview' };
   const structure = await a('render_view', { ...view, kind: 'structure' });
@@ -210,8 +300,62 @@ async function shareViews(a, b, base) {
   );
 }
 
+// Recreate the state after flushing a confirmed checkpoint and before
+// removing its pending record. The original alias remains untouched.
+async function checkRestart(
+  config,
+  readback,
+  { previous, confirmed, reviewed },
+) {
+  const { project, branch, commit, tag } = previous;
+  const receipt = await readCommitInfo(config, project, confirmed.commit);
+  const attempt = / \[save ([a-f0-9-]{36})\]$/.exec(receipt.description)?.[1];
+  assert.ok(attempt);
+  const pending = {
+    version: 2,
+    attempt,
+    project,
+    branch,
+    commit,
+    tag,
+    kind: reviewed.kind,
+    element: reviewed.element,
+    text: confirmed.editable,
+  };
+  await using folder = await mkdtempDisposable(
+    new URL('../sandbox/interrupted-', import.meta.url),
+  );
+  const root = pathToFileURL(folder.path + sep);
+  const journal = checkpoint(root);
+  await journal.save(confirmed);
+  await writeFile(
+    new URL('pending-change.json', root),
+    JSON.stringify(pending),
+    { flag: 'wx', mode: 0o600 },
+  );
+  const session = await createDrawing({ ...config, journal });
+  assert.equal(await journal.pendingChange(), undefined);
+  assert.deepEqual(await journal.load(), confirmed);
+  assert.equal(session.editableSource(readback), undefined);
+  const proposal = session.checkpointReview(readback);
+  assert.deepEqual(proposal.previous, [
+    { commit: confirmed.commit, text: confirmed.editable },
+  ]);
+  assert.equal(proposal.text, previous.editable);
+  await assert.rejects(session.review({}), (error) => error.status === 409);
+  assert.deepEqual(await journal.load(), confirmed);
+  assert.equal(
+    (await checkout(config, project, branch)).commit,
+    readback.commit,
+  );
+  console.log(
+    'PASS restart verified the original receipt and left the subsequent reversal pending explicit adoption',
+  );
+}
+
 async function run(flag) {
   const editor = flag === '--with-editor';
+  const proposals = flag === '--with-proposals';
   const views = editor || flag === '--enable-views';
   const sandbox = new URL('../sandbox/', import.meta.url);
   await mkdir(sandbox, { recursive: true });
@@ -237,32 +381,46 @@ async function run(flag) {
   const clients = [];
   try {
     const { project, branch, commit } = await seed(port);
-    clients.push(connectMcpProbe(port, views));
+    clients.push(connectMcpProbe(port, views, proposals ? 'preview' : 'write'));
     clients.push(connectMcpProbe(port, views));
     const [a, b] = clients.map((client) => client.call);
-    let latest;
-    if (editor) {
+    const journal = checkpoint(new URL(alias + '/', directory));
+    let latest, restart;
+    if (proposals) {
+      const reader = connectMcpProbe(port, false, 'read');
+      clients.push(reader);
+      ({ restored: latest, restart } = await exchange(
+        a,
+        b,
+        reader.call,
+        commit,
+        journal,
+      ));
+    } else if (editor) {
       const { mixedSessions } = await import('./check-flexo-mcp-editor.mjs');
       latest = await mixedSessions(port, a, b, commit);
     } else {
       if (views) await shareViews(a, b, commit);
       latest = await collaborate(a, b, commit);
     }
-    assert.equal(saves, editor ? 5 : 4);
+    assert.equal(saves, proposals ? 7 : editor ? 5 : 4);
     const readback = await checkout(config, project, branch);
     assert.equal(readback.commit, latest.commit);
     assert.ok(
-      editor
-        ? readback.text.includes('width = 10;') &&
+      proposals
+        ? readback.text.includes('width = 8;') &&
+            readback.text.includes('height = 16;')
+        : editor
+          ? readback.text.includes('width = 10;') &&
             readback.text.includes('height = 11;')
-        : readback.text.includes('width = 11;') &&
+          : readback.text.includes('width = 11;') &&
             readback.text.includes('height = 13;'),
     );
-    const journal = checkpoint(new URL(alias + '/', directory));
+    if (restart) await checkRestart(config, readback, restart);
     assert.equal((await journal.load()).editable, latest.text);
     assert.equal(await journal.pendingChange(), undefined);
     console.log(
-      'PASS four confirmed saves, final head and checkpoint verified',
+      'PASS final head, commit request count and checkpoint verified',
     );
   } finally {
     for (const client of clients) client.close();
@@ -277,10 +435,11 @@ if (import.meta.main) {
     !process.env.FLEXO_TOKEN ||
     create !== '--create-synthetic-project' ||
     extra.length ||
-    (flag !== undefined && !['--enable-views', '--with-editor'].includes(flag))
+    (flag !== undefined &&
+      !['--enable-views', '--with-editor', '--with-proposals'].includes(flag))
   ) {
     console.error(
-      'Requires the isolated Flexo lab, FLEXO_TOKEN and --create-synthetic-project [--enable-views|--with-editor].',
+      'Requires the isolated Flexo lab, FLEXO_TOKEN and --create-synthetic-project [--enable-views|--with-editor|--with-proposals].',
     );
     process.exitCode = 1;
   } else {

@@ -92,7 +92,7 @@ export function inspectGeometry(
   geometry = { paths: [], total: 0 },
 ) {
   const { paths, total } = geometry;
-  const overview = kind === 'overview';
+  const overview = kind === 'overview' || kind === 'package';
   const issues = [];
   let count = 0;
   function report(type, a, b) {

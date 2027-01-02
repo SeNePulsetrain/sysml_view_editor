@@ -3,6 +3,7 @@
 import { validateHistory } from '../src/lib/workbench/entry/flexo-history.ts';
 import { readLayoutKey } from '../src/lib/workbench/entry/shared-view.ts';
 import { request } from 'node:http';
+import { isDeepStrictEqual } from 'node:util';
 import Type from 'typebox';
 import { Compile } from 'typebox/compile';
 import {
@@ -181,7 +182,13 @@ export function gateway(alias, port = 4181, access = 'read') {
       selected.path + '/history' + (page === 1 ? '' : '?page=' + page);
     const newer = pages.slice(0, page - 1);
     const result = validateHistory(await send(path, signal), base, newer);
-    pages = [...newer, result];
+    // A short comparison can revisit page one after a writer has read
+    // older pages. Preserve the verified path only for an identical page.
+    if (page > pages.length) pages.push(result);
+    else if (!isDeepStrictEqual(pages[page - 1], result)) {
+      pages = [];
+      throw new LabError(stale);
+    }
     return result;
   }
 
@@ -196,9 +203,8 @@ export function gateway(alias, port = 4181, access = 'read') {
     return send(path + '/' + version, signal);
   }
 
-  async function review(base, text, edit, signal) {
+  async function inspect(base, text, edit, signal, preview, target) {
     const { project, branch, commit } = base;
-    const preview = access === 'preview';
     const result = await send(preview ? '/preview' : '/review', signal, {
       project,
       branch,
@@ -214,7 +220,21 @@ export function gateway(alias, port = 4181, access = 'read') {
         Object.entries(expected).every(([key, value]) => result[key] === value),
       'The gateway review did not match the requested change.',
     );
+    requireLab(
+      !target || result.element === target,
+      'The review refers to a different element.',
+    );
     return { ticket: result.ticket, element: result.element };
+  }
+
+  async function review(base, text, edit, signal, { target, proposal } = {}) {
+    // Check an untrusted target before reserving a shared ticket. The
+    // ticketed review must independently verify the same base and element.
+    if (proposal && target && access === 'write') {
+      await inspect(base, text, edit, signal, true, target);
+      signal.throwIfAborted();
+    }
+    return inspect(base, text, edit, signal, access === 'preview', target);
   }
 
   async function save(ticket, signal) {

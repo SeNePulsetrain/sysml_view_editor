@@ -221,6 +221,50 @@ async function beforeReview(page, head) {
   );
 }
 
+async function sharePackage(browser, origin, agent, read, head) {
+  const view = { base: head.commit, owner: 'Clover', kind: 'package' };
+  const draft = await agent('review_layout', {
+    ...view,
+    version: 0,
+    moves: [],
+    arrange: 'align-package',
+  });
+  assert.equal(draft.view, 'SharedViews::packageOverview');
+  assert.equal(draft.quality.count, 0);
+  assert.ok(draft.edges.some((edge) => edge.kind === 'typing'));
+  assert.ok(draft.symbols.some((symbol) => symbol.subject === 'Clover::Leaf'));
+  const saved = await agent('save_layout', { ...approval(draft), version: 0 });
+  assert.equal(saved.version, 1);
+  const page = await pageFor(browser, origin, head);
+  try {
+    const picker = dialog(page, 'Open from Flexo');
+    await picker.getByText('Shared views', { exact: true }).click();
+    await picker
+      .getByRole('combobox', { name: 'Diagram', exact: true })
+      .selectOption('package');
+    await expect(
+      picker.getByRole('status').filter({ hasText: 'Layout 1 of 1' }),
+    ).toBeVisible();
+    await action(page, 'Open shared view').click();
+    const diagram = page.getByRole('region', { name: 'Diagram', exact: true });
+    await expect(diagram).toContainText('Greenhouse', { timeout: 150000 });
+    await expect(diagram).toContainText('leaf : Clover::Leaf');
+    const opened = await download(page);
+    assert.deepEqual(opened.presentations[draft.view], {
+      positions: draft.positions,
+      sourceHash: draft.sourceHash,
+      modelHash: draft.modelHash,
+    });
+    assert.equal(opened.documents[0].text, head.text);
+    assert.equal((await read('read_model')).commit, head.commit);
+    console.log(
+      'PASS package overview and typing edges reviewed over MCP and reopened in the browser without a model change',
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 async function share(browser, origin, agent, read, head) {
   const view = { base: head.commit, owner: plot, kind: 'structure' };
   const draft = await agent('review_layout', {
@@ -305,6 +349,7 @@ export async function mixedSessions(port, agent, read, commit) {
     await pending.close();
     await page.close();
     await share(browser, origin, agent, read, newest);
+    await sharePackage(browser, origin, agent, read, newest);
     return newest;
   } finally {
     await browser.close();

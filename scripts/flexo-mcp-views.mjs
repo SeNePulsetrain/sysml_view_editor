@@ -1,16 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import Type from 'typebox';
-import {
-  identifier,
-  parseStructure,
-} from '../src/lib/workbench/entry/drawing-source.ts';
+import { identifier } from '../src/lib/workbench/entry/drawing-source.ts';
 import {
   checkedLayout,
+  LayoutKindSchema,
   layoutDefinition,
   readLayoutKey,
 } from '../src/lib/workbench/entry/shared-view.ts';
-import { transferLayout } from '../src/lib/workbench/entry/layout-transfer.ts';
+import {
+  maxLayoutSteps,
+  readLayoutSteps,
+  transferLayout,
+} from '../src/lib/workbench/entry/layout-transfer.ts';
 import { PointSchema } from '../src/lib/workspace/views/presentation-schema.ts';
 import {
   LabError,
@@ -21,13 +23,15 @@ import {
 } from './flexo-mcp-gateway.mjs';
 import { inspectGeometry, separated } from './flexo-mcp-geometry.mjs';
 import { balanceTree } from './flexo-mcp-tree.mjs';
+import { layoutProposal, proposedMoves } from './flexo-mcp-layout-proposal.mjs';
+import { alignPackage } from './flexo-mcp-package.mjs';
 import { renderView } from './flexo-mcp-render.mjs';
 
 const object = (fields) => Type.Object(fields, { additionalProperties: false });
 const choice = {
   base: uuid,
   owner: Type.String({ pattern: identifier.source }),
-  kind: Type.Union([Type.Literal('structure'), Type.Literal('overview')]),
+  kind: LayoutKindSchema,
 };
 const version = Type.Integer({ minimum: 0, maximum: 999999999999999 });
 const savedVersion = Type.Integer({ minimum: 1, maximum: 999999999999999 });
@@ -41,23 +45,43 @@ const staleLayout =
 const missing =
   'That layout review is unavailable in this session. Request a new review.';
 
+const historyChoice = {
+  ...choice,
+  kind: Type.Union([Type.Literal('overview'), Type.Literal('package')]),
+  version: savedVersion,
+};
+const digest = Type.String({ pattern: '^[a-f0-9]{64}$' });
+const sharedMoves = object({
+  ...historyChoice,
+  project: uuid,
+  branch: uuid,
+  sourceHash: digest,
+  modelHash: digest,
+  layoutHash: digest,
+  moves: Type.Array(move, { minItems: 1, maxItems: 64 }),
+});
 export const readViews = [
   [
     'read_view',
-    'Read one shared layout for a definition at base commit. Omit version for latest. Version 0 means automatic positions.',
+    'Read a layout at base commit. Use a definition name as owner for structure or overview and the package name for package. Omit version for latest. Version 0 means automatic positions.',
     selection,
   ],
   [
     'render_view',
-    'Open the named diagram in the local editor and return the PNG, verified subjects, sizes and absolute symbol coordinates. Omit version for latest.',
+    'For kind package use the package name as owner. Open the named diagram in the local editor and return the PNG, verified subjects, sizes and absolute symbol coordinates. Omit version for latest.',
     selection,
+  ],
+  [
+    'compare_layout',
+    `Compare saved overview or package positions from an earlier version (from) to the current version (version) at base. Shows up to ${maxLayoutSteps} successive changes, including moves later undone. No author information is stored.`,
+    object({ ...historyChoice, from: savedVersion }),
   ],
 ];
 
 export const reviewViews = [
   [
     'review_layout',
-    'Preview a layout at the exact base commit and current layout version. Use absolute x and y coordinates from render_view. Pass empty moves to propose the first automatic layout. For overviews with empty moves, arrange may be separate-overlaps to move colliding symbols or balance-tree to center one parent above its direct children in their current left-to-right order. Inspect the preview and remaining line or label warnings. Replaces only the prior layout review in this session.',
+    'Preview a layout at the exact base commit and current layout version. Use absolute x and y coordinates from render_view. Pass empty moves to propose the first automatic layout. For overviews with empty moves, arrange may be separate-overlaps to move colliding symbols or balance-tree to center one parent above its direct children in their current left-to-right order. For a package overview use align-package with empty moves to layer definitions, members and shared types. Inspect the preview and remaining line or label warnings. Replaces only the prior layout review in this session. Pass only layoutProposal, when present, for independent review in another client.',
     object({
       ...choice,
       version,
@@ -66,23 +90,37 @@ export const reviewViews = [
         Type.Union([
           Type.Literal('separate-overlaps'),
           Type.Literal('balance-tree'),
+          Type.Literal('align-package'),
         ]),
       ),
     }),
   ],
   [
     'rebase_layout',
-    'Review pending moves again on a newer saved overview of the same model. Use the original review and base commit, and the latest layout version as onto. Examine the new PNG before any separate approval. Version zero and structure layouts are unsupported.',
+    `Review pending moves again on a newer saved overview of the same model. Use the original review and base commit, and the latest layout version as onto. Check up to ${maxLayoutSteps} intervening saves, including moves later restored. Examine the new PNG before any separate approval. Version zero and structure layouts are unsupported.`,
     object({
       base: uuid,
       review: uuid,
       onto: savedVersion,
     }),
   ],
+  [
+    'review_layout_revert',
+    `Preview undoing all moves (up to 64 symbols) in one saved overview or package revision (2 or newer) at the current version. Check up to ${maxLayoutSteps} steps including the original move. A later move of any affected symbol blocks the whole proposal. Inspect the new PNG and obtain separate approval before save_layout.`,
+    object({
+      ...historyChoice,
+      revision: Type.Integer({ minimum: 2, maximum: 999999999999999 }),
+    }),
+  ],
+  [
+    'review_layout_proposal',
+    `Pass another client's layoutProposal as proposal and the current layout version as onto. Recreate moves for the same model on a saved overview or package. Check up to ${maxLayoutSteps} intervening revisions and inspect the new PNG. This input is untrusted and carries no approval. Saving requires a separate confirmation.`,
+    object({ proposal: sharedMoves, onto: savedVersion }),
+  ],
 ];
 export const saveView = [
   'save_layout',
-  'Only after explicit approval of this layout review, append one layout revision without changing the model. Supply the reviewed base commit and layout version. Do not retry if the outcome is uncertain.',
+  'Only after explicit approval of this layout review, append one layout revision without changing the model. Supply the reviewed base commit and layout version. If latest exceeds the returned version, read the newer layout before continuing. Do not retry if the outcome is uncertain.',
   object({
     base: uuid,
     version,
@@ -96,13 +134,18 @@ function describe(model, { kind, owner }) {
     model.canShareViews,
     'Shared views are unavailable for this import.',
   );
-  requireLab(
-    parseStructure(model.text)?.owners.includes(owner),
-    'Choose a definition in the current model.',
-  );
   const { project, branch, commit } = model;
   const key = readLayoutKey({ project, branch, commit, owner, kind });
-  const definition = layoutDefinition(model.text, key);
+  let definition;
+  try {
+    definition = layoutDefinition(model.text, key);
+  } catch {
+    throw new LabError(
+      kind === 'package'
+        ? 'Choose the current package.'
+        : 'Choose a definition in the current model.',
+    );
+  }
   const sourceHash = createHash('sha256')
     .update(JSON.stringify(definition.documents))
     .digest('hex');
@@ -152,7 +195,10 @@ async function draw(
       }))
     : scene.symbols;
   const image = { ...scene, quality, positions, symbols };
-  if (balance) image.tree = balanceTree(symbols, scene.edges, geometry);
+  if (balance) {
+    const arrange = kind === 'package' ? alignPackage : balanceTree;
+    image.tree = arrange(symbols, scene.edges, geometry);
+  }
   return image;
 }
 
@@ -173,18 +219,21 @@ function applyMoves(initial, moves) {
 function checkArrangement({ arrange, kind, moves }) {
   if (arrange === undefined) return;
   requireLab(
-    arrange === 'separate-overlaps' || arrange === 'balance-tree',
+    ['separate-overlaps', 'balance-tree', 'align-package'].includes(arrange),
     'Unknown layout arrangement.',
   );
   requireLab(
-    kind === 'overview' && moves.length === 0,
+    ((kind === 'overview' && arrange !== 'align-package') ||
+      (kind === 'package' && arrange !== 'balance-tree')) &&
+      moves.length === 0,
     'Automatic arrangement needs an overview and empty moves.',
   );
 }
 
 async function preview(render, spec, args, signal) {
   const before = spec.revision.presentation;
-  const balance = args.arrange === 'balance-tree';
+  const balance =
+    args.arrange === 'balance-tree' || args.arrange === 'align-package';
   const label = 'Preview v' + (spec.revision.version + 1);
   const initial =
     before && !args.arrange
@@ -219,7 +268,7 @@ async function preview(render, spec, args, signal) {
       tree.length === 0 &&
         image.quality.count === 0 &&
         isDeepStrictEqual(image.edges, initial.edges),
-      'The balanced tree preview still has geometry or label problems. Inspect render_view and adjust manually.',
+      'The overview preview still has geometry or label problems. Inspect render_view and adjust manually.',
     );
   requireLab(
     !image.quality.issues.some((item) => item.type === 'overlap'),
@@ -233,8 +282,144 @@ async function preview(render, spec, args, signal) {
   };
 }
 
-export function viewSession(client, current, block, render = renderView) {
-  let pending;
+async function transferredMoves(client, item, latest, signal) {
+  const original = item.spec.revision;
+  const steps = await readLayoutSteps(
+    original,
+    latest.revision,
+    (version) => client.layout(latest.key, signal, version),
+    signal,
+  );
+  const transfer = transferLayout(
+    original,
+    item.presentation,
+    latest.revision,
+    steps,
+  );
+  requireLab(
+    transfer.kind !== 'same',
+    'Those layout changes are already present.',
+  );
+  if (transfer.kind === 'conflict')
+    throw new LabError(
+      'Conflicting moves for ' +
+        transfer.symbols.join(', ') +
+        '. Review these symbols manually.',
+    );
+  requireLab(
+    transfer.kind === 'independent',
+    'The saved layout and reviewed symbols no longer match.',
+  );
+  return Object.entries(transfer.presentation.positions)
+    .filter(
+      ([symbol, position]) =>
+        !isDeepStrictEqual(
+          position,
+          latest.revision.presentation.positions[symbol],
+        ),
+    )
+    .map(([symbol, position]) => ({ symbol, ...position }));
+}
+
+function layoutMoves(before, after) {
+  const ids = Object.keys(after.positions).sort();
+  requireLab(
+    before.modelHash === after.modelHash &&
+      ids.length === Object.keys(before.positions).length &&
+      ids.every((id) => Object.hasOwn(before.positions, id)),
+    staleLayout,
+  );
+  return ids
+    .filter(
+      (id) => !isDeepStrictEqual(before.positions[id], after.positions[id]),
+    )
+    .map((symbol) => ({
+      symbol,
+      before: before.positions[symbol],
+      after: after.positions[symbol],
+    }));
+}
+
+// Use consecutive immutable revisions. Comparing just the two endpoints
+// would hide a competing edit to a symbol that later returned to its origin.
+async function layoutChanges(client, spec, from, signal) {
+  const current = spec.revision;
+  requireLab(
+    current.kind !== 'structure' &&
+      from >= 1 &&
+      from <= current.version &&
+      current.version - from <= maxLayoutSteps,
+    'Choose a saved overview within the supported history range.',
+  );
+  const changes = [];
+  let previous;
+  for (let version = from; version <= current.version; version++) {
+    signal.throwIfAborted();
+    const item =
+      version === current.version
+        ? current
+        : verify(await client.layout(spec.key, signal, version), spec, version);
+    requireLab(item.latest === current.version, staleLayout);
+    if (previous)
+      changes.push({
+        version,
+        moves: layoutMoves(previous, item.presentation),
+      });
+    previous = item.presentation;
+  }
+  return changes;
+}
+
+function inverseMoves([original, ...later]) {
+  requireLab(
+    original?.moves.length && original.moves.length <= 64,
+    'Choose a saved revision with between 1 and 64 moves.',
+  );
+  const touched = new Set(
+    later.flatMap((change) => change.moves.map((move) => move.symbol)),
+  );
+  requireLab(
+    !original.moves.some((move) => touched.has(move.symbol)),
+    'A later revision moved an affected symbol. Review these changes manually.',
+  );
+  return original.moves.map(({ symbol, before }) => ({ symbol, ...before }));
+}
+
+async function receivedDraft(client, render, latest, proposal, signal) {
+  const current = latest.revision;
+  requireLab(
+    proposal.version <= current.version &&
+      current.version - proposal.version <= maxLayoutSteps,
+    'Choose a saved overview within the supported history range.',
+  );
+  const saved =
+    proposal.version === current.version
+      ? current
+      : verify(
+          await client.layout(latest.key, signal, proposal.version),
+          latest,
+          proposal.version,
+        );
+  requireLab(saved.latest === current.version, staleLayout);
+  const moves = proposedMoves(saved, proposal);
+  // Reconstruct the original review at its own revision. Only the latest
+  // pointer changes between an immutable save and its historical readback.
+  const spec = { ...latest, revision: { ...saved, latest: saved.version } };
+  const draft = await preview(render, spec, { moves }, signal);
+  if (saved.version === current.version) return draft;
+  const combined = await transferredMoves(
+    client,
+    { spec, presentation: draft.presentation },
+    latest,
+    signal,
+  );
+  return {
+    ...(await preview(render, latest, { moves: combined }, signal)),
+    transferredFrom: saved.version,
+  };
+}
+
+function layoutReader(client, current, render) {
   async function load(args, signal, version) {
     const model = await current(args.base, signal);
     const spec = describe(model, args);
@@ -245,7 +430,26 @@ export function viewSession(client, current, block, render = renderView) {
     );
     return { ...spec, revision };
   }
+  async function history(args, from, signal) {
+    const spec = await load(args, signal);
+    requireLab(spec.revision.version === args.version, staleLayout);
+    const changes = await layoutChanges(client, spec, from, signal);
+    return { spec, changes };
+  }
+  async function unchanged(spec, signal) {
+    const latest = await load({ ...spec.key, base: spec.key.commit }, signal);
+    requireLab(
+      isDeepStrictEqual(spec.revision, latest.revision) &&
+        latest.sourceHash === spec.sourceHash,
+      staleLayout,
+    );
+  }
   async function read(tool, args, signal) {
+    if (tool === 'compare_layout') {
+      const { spec, changes } = await history(args, args.from, signal);
+      await unchanged(spec, signal);
+      return { ...spec.key, from: args.from, version: args.version, changes };
+    }
     const spec = await load(args, signal, args.version);
     if (tool === 'read_view') return metadata(spec);
     const { version, presentation } = spec.revision;
@@ -254,6 +458,34 @@ export function viewSession(client, current, block, render = renderView) {
       ...metadata(spec),
       ...(await draw(render, spec, presentation, label, signal)),
     };
+  }
+  return { load, history, unchanged, read };
+}
+
+export function viewSession(client, current, block, render = renderView) {
+  const { load, history, unchanged, read } = layoutReader(
+    client,
+    current,
+    render,
+  );
+  let pending;
+  async function revert(args, signal) {
+    const { spec, changes } = await history(args, args.revision - 1, signal);
+    const draft = await preview(
+      render,
+      spec,
+      { moves: inverseMoves(changes) },
+      signal,
+    );
+    await unchanged(spec, signal);
+    return stage(spec, { ...draft, revertedRevision: args.revision }, signal);
+  }
+  async function receive({ proposal, onto }, signal) {
+    const latest = await load(proposal, signal);
+    requireLab(latest.revision.version === onto, staleLayout);
+    const draft = await receivedDraft(client, render, latest, proposal, signal);
+    await unchanged(latest, signal);
+    return stage(latest, draft, signal);
   }
   function requireReview({ review, base }) {
     requireLab(
@@ -274,11 +506,13 @@ export function viewSession(client, current, block, render = renderView) {
       presentation,
       expires: Date.now() + 300000,
       consumed: false,
+      revertedRevision: proposal.revertedRevision,
     };
     return {
       ...metadata(spec),
       ...image,
       ...proposal,
+      ...layoutProposal(spec.revision, proposal),
       review,
       base: spec.key.commit,
       next: spec.revision.version + 1,
@@ -290,58 +524,33 @@ export function viewSession(client, current, block, render = renderView) {
     const spec = await load(args, signal);
     requireLab(args.version === spec.revision.version, staleLayout);
     const candidate = await preview(render, spec, args, signal);
-    if (args.arrange === 'balance-tree') await unchanged(spec, signal);
+    if (args.arrange === 'balance-tree' || args.arrange === 'align-package')
+      await unchanged(spec, signal);
     return stage(spec, candidate, signal);
   }
 
-  async function unchanged(spec, signal) {
-    const latest = await load({ ...spec.key, base: spec.key.commit }, signal);
-    requireLab(
-      isDeepStrictEqual(spec.revision, latest.revision) &&
-        latest.sourceHash === spec.sourceHash,
-      staleLayout,
-    );
-  }
   async function rebase(args, signal) {
     const item = requireReview(args);
+    requireLab(
+      !item.revertedRevision,
+      'Review the layout reversal again at the current version.',
+    );
     const original = item.spec.revision;
     requireLab(
-      original.version > 0 && original.kind === 'overview',
+      original.version > 0 && original.kind !== 'structure',
       'Only saved overview layouts support transfer.',
     );
     requireLab(args.onto > original.version, staleLayout);
+    requireLab(
+      args.onto - original.version <= maxLayoutSteps,
+      'Too many layout versions. Review a new proposal at the latest layout.',
+    );
     const latest = await load({ ...item.spec.key, base: args.base }, signal);
     requireLab(latest.revision.version === args.onto, staleLayout);
-    const transfer = transferLayout(
-      original,
-      item.presentation,
-      latest.revision,
-    );
-    requireLab(
-      transfer.kind !== 'same',
-      'Those layout changes are already present.',
-    );
-    if (transfer.kind === 'conflict')
-      throw new LabError(
-        'Conflicting moves for ' +
-          transfer.symbols.join(', ') +
-          '. Review these symbols manually.',
-      );
-    requireLab(
-      transfer.kind === 'independent',
-      'The saved layout and reviewed symbols no longer match.',
-    );
-    const moves = Object.entries(transfer.presentation.positions)
-      .filter(
-        ([symbol, position]) =>
-          !isDeepStrictEqual(
-            position,
-            latest.revision.presentation.positions[symbol],
-          ),
-      )
-      .map(([symbol, position]) => ({ symbol, ...position }));
+    const moves = await transferredMoves(client, item, latest, signal);
     const draft = await preview(render, latest, { moves }, signal);
     await unchanged(latest, signal);
+    requireReview(args);
     return stage(
       latest,
       { ...draft, transferredFrom: original.version },
@@ -370,8 +579,16 @@ export function viewSession(client, current, block, render = renderView) {
         !isDeepStrictEqual(saved.presentation, presentation)
       )
         throw new Error();
-      const result = await load({ ...spec.key, base }, signal);
-      if (!isDeepStrictEqual(result.revision, saved)) throw new Error();
+      // A peer may have appended another layout after our receipt.
+      // Only the latest pointer can change on an immutable revision.
+      const result = await load({ ...spec.key, base }, signal, saved.version);
+      if (
+        !isDeepStrictEqual(result.revision, {
+          ...saved,
+          latest: result.revision.latest,
+        })
+      )
+        throw new Error();
       pending = undefined;
       return metadata(result);
     } catch (error) {
@@ -382,5 +599,5 @@ export function viewSession(client, current, block, render = renderView) {
       throw new LabError(unknown);
     }
   }
-  return { read, review, rebase, confirm };
+  return { read, review, revert, receive, rebase, confirm };
 }
