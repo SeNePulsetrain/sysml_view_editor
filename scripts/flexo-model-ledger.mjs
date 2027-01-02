@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { structureChange } from '../src/lib/workbench/entry/drawing-source.ts';
+import { BranchBusyError, DrawingError } from './flexo-errors.mjs';
 import { requireLab, stale, unknown } from './flexo-mcp-gateway.mjs';
 import { propose } from './flexo-mcp-tools.mjs';
 
@@ -131,7 +132,7 @@ function ledger(db, now) {
   function history(before = Number.MAX_SAFE_INTEGER) {
     return db
       .prepare(
-        'SELECT e.seq,e.time,e.id,e.actor,e.action,r.base,r.element,r.saved FROM events e JOIN requests r ON r.id=e.id WHERE e.seq<? ORDER BY e.seq DESC LIMIT 25',
+        "SELECT e.seq,e.time,e.id,e.actor,e.action,r.base,r.element,CASE WHEN e.action='saved' THEN r.saved END AS saved FROM events e JOIN requests r ON r.id=e.id WHERE e.seq<? ORDER BY e.seq DESC LIMIT 25",
       )
       .all(before);
   }
@@ -179,8 +180,23 @@ async function checkedEdit(snapshot, drawing, op, signal, issue = false) {
 
 async function publish(book, row, drawing, ticket, review, snapshot) {
   const sending = book.transition(row, row.reviewer, 'sending');
+  let receipt;
   try {
-    const { commit } = await drawing.confirm({ ticket });
+    receipt = await drawing.confirm({ ticket });
+  } catch (error) {
+    // A conflict during a later read cannot prove that the send failed.
+    if (
+      error instanceof BranchBusyError ||
+      (error instanceof DrawingError && error.status === 412)
+    ) {
+      book.transition(sending, row.reviewer, 'refused');
+      requireLab(false, stale);
+    }
+    book.transition(sending, row.reviewer, 'unknown');
+    requireLab(false, unknown);
+  }
+  try {
+    const { commit } = receipt;
     const signal = AbortSignal.timeout(120000);
     const head = await snapshot(signal);
     const [step] = (await drawing.history(signal, 1)).changes;
@@ -291,7 +307,9 @@ export function modelLedger({
         ...(actor.role === 'reviewer'
           ? { proof: reviewProof(row, actor) }
           : {}),
-        ...(row.reviewer === actor.name && row.state === 'approved'
+        ...(actor.role === 'reviewer' &&
+        row.reviewer === actor.name &&
+        row.state === 'approved'
           ? { decision: row.decision }
           : {}),
       };

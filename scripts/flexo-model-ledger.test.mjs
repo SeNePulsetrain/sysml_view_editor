@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { structureChange } from '../src/lib/workbench/entry/drawing-source.ts';
+import { BranchBusyError, DrawingError } from './flexo-errors.mjs';
 import { modelLedger } from './flexo-model-ledger.mjs';
 import { reviewServer, reviewClient } from './serve-flexo-model-team.mjs';
 import { drawingSession } from './serve-drawing.mjs';
@@ -238,4 +239,55 @@ test('review HTTP checks the account independently of MCP capabilities', async (
     server.closeAllConnections();
     server.close();
   }
+});
+test('only an explicit refusal of the send releases the branch for a new proposal', async (t) => {
+  for (const error of [new BranchBusyError(), new DrawingError(412, 'stale')]) {
+    const { call, options, restart, approved, proposed } = await fixture(t);
+    const args = await approved();
+    options.drawing.confirm = async () => {
+      throw error;
+    };
+    await assert.rejects(call(bob, 'publish_model_change', args));
+    restart();
+    assert.equal(
+      (await call(actor, 'get_model_change', { id: args.id })).state,
+      'refused',
+    );
+    await assert.rejects(call(bob, 'publish_model_change', args));
+    assert.notEqual((await proposed()).id, args.id);
+  }
+});
+test('a late conflict after the write cannot prove refusal', async (t) => {
+  const { call, data, options, approved, restart } = await fixture(t);
+  const args = await approved();
+  options.drawing.history = async () => {
+    throw new DrawingError(412, 'late');
+  };
+  await assert.rejects(call(bob, 'publish_model_change', args));
+  restart();
+  assert.equal(
+    (await call(actor, 'get_model_change', { id: args.id })).state,
+    'unknown',
+  );
+  assert.equal(data.writes, 1);
+});
+test('a former reviewer cannot read the grant after a role change', async (t) => {
+  const { call, approved, restart } = await fixture(t);
+  const { id } = await approved();
+  restart();
+  const demoted = { name: bob.name, role: 'author' };
+  assert.equal(
+    (await call(demoted, 'get_model_change', { id })).decision,
+    undefined,
+  );
+});
+test('publishing never rewrites older review events', async (t) => {
+  const { call, approved } = await fixture(t);
+  const args = await approved();
+  const before = await call(bob, 'model_events');
+  const saved = await call(bob, 'publish_model_change', args);
+  const { events } = await call(bob, 'model_events');
+  assert.deepEqual(events.slice(2), before.events);
+  assert.equal(events[0].saved, saved.saved);
+  assert.equal(events[1].saved, null);
 });
