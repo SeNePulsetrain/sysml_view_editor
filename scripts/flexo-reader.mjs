@@ -185,12 +185,11 @@ export async function listBranches(options, project) {
   return branches;
 }
 
-export async function checkout(options, project, branch, collect) {
+async function selectHead(client, project, branch) {
   requireFlexo(
     isId(project) && isId(branch),
     'Expected Flexo project and branch UUIDs.',
   );
-  const client = reader(options);
   const root = `/projects/${project}`;
   const { data: selected } = await client.get(`${root}/branches/${branch}`);
   checkBranch(selected, project);
@@ -200,6 +199,16 @@ export async function checkout(options, project, branch, collect) {
   );
   const commit = selected.head?.['@id'];
   requireFlexo(isId(commit), 'The Flexo branch has no valid head commit.');
+  return commit;
+}
+
+export function readBranchHead(options, project, branch) {
+  return selectHead(reader(options), project, branch);
+}
+
+export async function checkout(options, project, branch, collect) {
+  const client = reader(options);
+  const commit = await selectHead(client, project, branch);
   return { branch, ...(await readElements(client, project, commit, collect)) };
 }
 
@@ -214,17 +223,18 @@ export async function readCommitInfo(options, project, commit) {
   return data;
 }
 
-export async function readCommit(options, project, commit) {
+export async function readCommitSnapshot(options, project, commit, collect) {
   requireFlexo(
     isId(project) && isId(commit),
     'Expected a project and commit UUID.',
   );
+  return readElements(reader(options), project, commit, collect);
+}
+
+export async function readCommit(options, project, commit) {
   const elements = [];
-  const snapshot = await readElements(
-    reader(options),
-    project,
-    commit,
-    (item) => elements.push(item),
+  const snapshot = await readCommitSnapshot(options, project, commit, (item) =>
+    elements.push(item),
   );
   return { ...snapshot, elements };
 }
@@ -235,6 +245,10 @@ async function readElements(client, project, commit, collect) {
     requireFlexo(
       typeof element['@type'] === 'string' && element['@type'].trim(),
       'Missing Flexo element type.',
+    );
+    requireFlexo(
+      collect || element['@type'] !== 'ProjectUsage',
+      'This project needs ProjectUsage resolution. Open it with the read-only library gateway.',
     );
     collect?.(element);
   });

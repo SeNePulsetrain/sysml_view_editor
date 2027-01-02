@@ -7,7 +7,7 @@ import {
   flexoRevision,
   type FlexoSnapshot,
 } from './flexo-client';
-import { readHistory } from './flexo-history-client';
+import { historySince } from './flexo-history-client';
 import type { FlexoReview } from './flexo-save-client';
 import {
   transferSequence,
@@ -133,19 +133,11 @@ async function reconcileUnreviewed(
   local: string,
   signal: AbortSignal,
 ): Promise<Preview> {
-  if (
-    !base.canHistory ||
-    !current.canHistory ||
-    !current.canResolve ||
-    !structureChange(base.text, local)
-  )
+  if (!current.canResolve || !structureChange(base.text, local))
     throw new Error();
-  const { changes } = await readHistory(current, signal, []);
-  const index = changes.findIndex(
-    (change) => change.parent === base.commit && change.before === base.text,
-  );
-  if (index < 0) throw new Error();
-  const steps = changes.slice(0, index + 1).reverse();
+  const result = await historySince(base, current, signal);
+  if (result.stage !== 'updates') throw new Error();
+  const steps = result.pages.flatMap((page) => page.changes).reverse();
   return {
     snapshot: current,
     ticket: null,
@@ -155,6 +147,7 @@ async function reconcileUnreviewed(
         base.text,
         local,
         steps.map((step) => step.after),
+        'verified-history',
       ) ?? null,
   };
 }

@@ -55,6 +55,41 @@ const history = {
   owningProject: { '@id': target.project },
   previousCommit: { '@id': base.head },
 };
+test('a transfer preview rejects repeated UUIDs across the full path before reading graphs', async () => {
+  for (const names of [
+    ['A', 'b', 'a'],
+    ['A', 'b', 'c', 'B'],
+    ['A', 'b', 'a', 'd'],
+  ]) {
+    const ids = names.map(id);
+    const start = ids[0],
+      end = ids.at(-1);
+    const changes = ids.slice(1).map((commit, i) => ({
+      ...history,
+      '@id': commit,
+      previousCommit: { '@id': ids[i] },
+    }));
+    const reads = [];
+    await assert.rejects(
+      previewTransfer(
+        { ...before, commit: start },
+        null,
+        { ...base, head: start },
+        { ...version, head: end },
+        { ...target, commit: end, elements },
+        changes,
+        { compile: () => assert.fail('unexpected conversion') },
+        async (commit) => {
+          reads.push(commit);
+          throw new Error('unexpected graph read');
+        },
+      ),
+      /Repeated commit/,
+    );
+    assert.deepEqual(reads, []);
+  }
+});
+
 test('rejects unverified branch movements before consulting a converter', async () => {
   const converter = {
     compile() {

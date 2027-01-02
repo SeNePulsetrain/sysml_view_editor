@@ -18,6 +18,12 @@ import {
   FlexoReaderError,
 } from './flexo-reader.mjs';
 
+import { checkoutWithLibraries } from './flexo-project-usage.mjs';
+import { libraryProposals } from './flexo-pin-proposals.mjs';
+import { preparePin } from './flexo-pin-commit.mjs';
+import { pinReviews, validatePinTarget } from './flexo-pin-review.mjs';
+import { usageInspector, usageRoute } from './flexo-usage-route.mjs';
+
 const host = '127.0.0.1';
 const build = fileURLToPath(new URL('../build/', import.meta.url));
 const types = {
@@ -108,7 +114,7 @@ async function sendAsset(path, data, req, res, encode, pinned = false) {
 
 // Only serve files present in the production build. Never resolve a request path
 // against the working directory or expose the developer's environment.
-async function assets(directory, imports) {
+async function assets(directory, imports, team) {
   const files = new Map();
   const encode = compressedAssets();
   for (const entry of await readdir(directory, {
@@ -129,6 +135,7 @@ async function assets(directory, imports) {
     '<head>',
     '<head><meta name="flexo-gateway" content="enabled">' +
       marker +
+      (team ? '<meta name="flexo-team" content="enabled">' : '') +
       (imports ? '<meta name="flexo-import" content="enabled">' : ''),
   );
   return async (path, req, res) => {
@@ -281,16 +288,113 @@ async function serveProjects(res, config, options) {
   return send(res, 200, projects);
 }
 
-async function serveApi(req, res, config) {
+function pinAccess(req, res, config) {
+  const { team } = config;
+  const actor = team?.login(req.headers.authorization);
+  if (team) {
+    if (!actor) return res.writeHead(401).end();
+    const writing = req.method === 'POST';
+    const proposing =
+      writing &&
+      ['/flexo-api/library/propose', '/flexo-api/library/rebase'].includes(
+        req.url,
+      );
+    const state = !writing && req.url.startsWith('/flexo-api/library/state?');
+    if (actor.role === 'author' ? !proposing && !state : proposing)
+      return res.writeHead(403).end();
+    const audit =
+      /^\/flexo-api\/library\/audit(?:\?(after|before)=([0-9]{1,14}))?$/.exec(
+        req.url,
+      );
+    if (!writing && audit)
+      return send(
+        res,
+        200,
+        team.history(actor, Number(audit[2] ?? 0), audit[1] === 'before'),
+      );
+  }
+  return { actor };
+}
+async function servePinRequest(req, res, config, updates, inspect) {
+  const access = pinAccess(req, res, config);
+  if (res.writableEnded) return;
+  const { actor } = access;
+  const { project, branch } = config.pinTarget;
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  if (req.method === 'POST') {
+    const action =
+      /^\/flexo-api\/library\/(review|confirm|cancel|status|propose|rebase)$/.exec(
+        req.url,
+      )?.[1];
+    if (!action) return res.writeHead(405, { Allow: 'GET' }).end();
+    if (
+      req.headers.origin !== 'http://' + req.headers.host ||
+      req.headers['content-type'] !== 'application/json'
+    )
+      return res.writeHead(403).end();
+    const body = await posted(req).catch(() => null);
+    const handle =
+      action === 'propose' || action === 'rebase'
+        ? updates.inbox
+        : updates.approvals;
+    return send(res, 200, await handle(action, body, controller.signal, actor));
+  }
+  if (req.url === '/flexo-api/library/proposals')
+    return send(
+      res,
+      200,
+      await updates.inbox('proposals', null, controller.signal),
+    );
+  if (
+    req.url ===
+    '/flexo-api/library/state?project=' + project + '&branch=' + branch
+  )
+    return send(
+      res,
+      200,
+      await updates.inbox('state', null, controller.signal),
+    );
+  const root = '/flexo-api/projects';
+  const branches = root + '/' + project + '/branches';
+  if (req.url === root) return send(res, 200, [{ id: project, name: project }]);
+  if (req.url === branches)
+    return send(res, 200, [{ id: branch, name: branch }]);
+  if (req.url === branches + '/' + branch + '/snapshot') {
+    const data = await openSnapshot(
+      { ...config, signal: controller.signal },
+      project,
+      branch,
+    );
+    return send(
+      res,
+      200,
+      data.dependencies ? { ...data, canRepin: true } : data,
+    );
+  }
+  const route = usageRoute(req.url);
+  if (route && route[0] === project && route[1] === branch)
+    return send(res, 200, await inspect(route, controller.signal));
+  return res.writeHead(404).end();
+}
+
+async function serveApi(req, res, config, inspect, updates) {
   if (req.headers['x-flexo-client'] !== 'editor')
     return res.writeHead(403).end();
-  const { drawings } = config;
+  if (updates) return servePinRequest(req, res, config, updates, inspect);
   const layout = config.viewDirectory && layoutRoute(req.url);
   if (layout) return serveLayout(req, res, config, layout);
-  const restricted = Boolean(drawings || config.drawing);
   if (req.method === 'POST') return serveDrawingPost(req, res, config);
   const controller = new AbortController();
   res.once('close', () => controller.abort());
+  const usage = inspect && usageRoute(req.url);
+  if (usage) return send(res, 200, await inspect(usage, controller.signal));
+  return serveRead(req, res, config, controller);
+}
+
+async function serveRead(req, res, config, controller) {
+  const { drawings } = config;
+  const restricted = Boolean(drawings || config.drawing);
   const options = { ...config, signal: controller.signal };
   if (req.url === '/flexo-api/projects')
     return serveProjects(res, config, options);
@@ -326,8 +430,14 @@ async function serveApi(req, res, config) {
       await drawing.history(controller.signal, Number(page ?? 1)),
     );
   }
-  const data = await checkout(options, project, branch);
+  const data = await openSnapshot(options, project, branch);
   return sendSnapshot(res, data, drawing, canShareViews(config, drawing));
+}
+
+function openSnapshot(options, project, branch) {
+  return options.projectUsage
+    ? checkoutWithLibraries(options, project, branch)
+    : checkout(options, project, branch);
 }
 
 function sendSnapshot(res, data, drawing, share) {
@@ -354,10 +464,51 @@ function sendSnapshot(res, data, drawing, share) {
 }
 
 // The gateway is a local, single-user launcher, not a network proxy.
+async function servePage(config, req, res, serveAsset) {
+  const path = req.url.split('?')[0];
+  if (config.team && ['/', '/app', '/app/', '/index.html'].includes(path)) {
+    const actor = config.team.login(req.headers.authorization);
+    if (!actor)
+      return res
+        .writeHead(401, { 'WWW-Authenticate': 'Basic realm="Flexo review"' })
+        .end();
+    if (actor.role !== 'reviewer') return res.writeHead(403).end();
+  }
+  await serveAsset(path, req, res);
+}
+
 export async function createFlexoServer(config, directory = build) {
+  if (
+    config.projectUsage &&
+    (config.drawing || config.drawings || config.imports)
+  )
+    throw new Error(
+      'Use the read-only library launcher separately from drawing or import sessions.',
+    );
   if (!config.token)
     throw new Error('Set FLEXO_TOKEN before starting the local gateway.');
-  const serveAsset = await assets(directory, config.imports === true);
+  const pinTarget = validatePinTarget(config);
+  if (config.team && !pinTarget)
+    throw new Error('Team mode needs a dedicated library branch.');
+  if (pinTarget) config = { ...config, pinTarget };
+  const inspect = config.projectUsage && usageInspector(config);
+  const analyze = pinTarget && usageInspector(config, true);
+  const updates = pinTarget && {
+    inbox: libraryProposals(config, analyze),
+    approvals: pinReviews(pinTarget, {
+      team: config.team,
+      inspect: analyze,
+      prepare(ids, signal) {
+        const { token, endpoint, size } = config;
+        return preparePin({ token, endpoint, size, signal }, ids);
+      },
+    }),
+  };
+  const serveAsset = await assets(
+    directory,
+    config.imports === true,
+    config.team,
+  );
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -375,7 +526,7 @@ export async function createFlexoServer(config, directory = build) {
       req.method !== 'GET' &&
       !(
         req.method === 'POST' &&
-        (config.drawing || config.drawings) &&
+        (updates || config.drawing || config.drawings) &&
         req.url.startsWith('/flexo-api/')
       )
     )
@@ -387,8 +538,10 @@ export async function createFlexoServer(config, directory = build) {
           req.headers['sec-fetch-site'] !== 'same-origin'
         )
           return res.writeHead(403).end();
-        await serveApi(req, res, config);
-      } else await serveAsset(req.url.split('?')[0], req, res);
+        await serveApi(req, res, config, inspect, updates);
+      } else {
+        await servePage(config, req, res, serveAsset);
+      }
     } catch (error) {
       if (res.destroyed) return;
       if (error instanceof BranchBusyError)
@@ -414,6 +567,7 @@ if (import.meta.main) {
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error('Invalid FLEXO_PORT.');
   const server = await createFlexoServer({
+    projectUsage: process.env.FLEXO_PROJECT_USAGE === '1',
     endpoint: process.env.FLEXO_URL,
     token: process.env.FLEXO_TOKEN,
     size: Number(process.env.FLEXO_PAGE_SIZE ?? 100),

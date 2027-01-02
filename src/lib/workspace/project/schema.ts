@@ -1,5 +1,5 @@
 import Type from 'typebox';
-import { validator } from '$lib/contracts/validation';
+import { validator } from '../../contracts/validation.ts';
 const closed = { additionalProperties: false };
 export const SourceDocumentSchema = Type.Object(
   { name: Type.String({ minLength: 1 }), text: Type.String() },

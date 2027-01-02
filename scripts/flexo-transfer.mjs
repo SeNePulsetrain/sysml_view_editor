@@ -54,17 +54,30 @@ export function editableSource(elements) {
   return result;
 }
 
-async function verifySteps(before, current, history, read, converter) {
+// Check all links before reading intermediate graphs. Retain the exact
+// spelling for requests and compare UUID identities when detecting cycles.
+function verifiedCommits(before, current, history) {
   assert.ok(history.length > 0 && history.length <= maxTransferSteps);
-  const seen = new Set([before.commit]);
+  const seen = new Set([before.commit.toLowerCase()]);
+  const commits = [];
+  let previous = before.commit;
+  for (const [index, item] of history.entries()) {
+    const commit = index === history.length - 1 ? current.commit : item['@id'];
+    verifySuccessor(item, before, commit, previous);
+    const key = commit.toLowerCase();
+    assert.ok(!seen.has(key), 'Repeated commit');
+    seen.add(key);
+    commits.push(commit);
+    previous = commit;
+  }
+  return commits;
+}
+
+async function verifySteps(before, current, history, read, converter) {
   let next = before;
   const intermediate = [];
-  for (const item of history) {
-    const last = item === history.at(-1);
-    const commit = last ? current.commit : item['@id'];
-    assert.ok(!seen.has(commit), 'Repeated commit');
-    seen.add(commit);
-    verifySuccessor(item, before, commit, next.commit);
+  for (const commit of verifiedCommits(before, current, history)) {
+    const last = commit === current.commit;
     const snapshot = last ? current : await read(commit);
     assert.equal(snapshot.commit, commit);
     const text = editableSource(snapshot.elements);

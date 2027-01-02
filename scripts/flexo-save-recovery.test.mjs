@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  rm,
+  writeFile,
+  readFile,
+  rename,
+} from 'node:fs/promises';
 import { sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createDrawing, writeOnce, checkedResponse } from './serve-drawing.mjs';
@@ -36,14 +43,14 @@ const history = {
   owningProject: { '@id': id(1) },
   previousCommit: { '@id': id(4) },
 };
-async function fixture(t) {
+async function fixture(t, { initialize = true } = {}) {
   const sandbox = new URL('../sandbox/', import.meta.url);
   await mkdir(sandbox, { recursive: true });
   const path = await mkdtemp(new URL('save-recovery-', sandbox));
   t.after(() => rm(path, { recursive: true, force: true }));
   const directory = pathToFileURL(path + sep),
     journal = checkpoint(directory);
-  await journal.save(saved);
+  if (initialize) await journal.save(saved);
   return { journal, directory };
 }
 
@@ -220,6 +227,16 @@ test('recovery requires the exact visible predecessor, project and successor', (
   ])
     assert.throws(() => check(bad));
 });
+test('a different spelling of the same commit UUID is not a successor', () => {
+  const parent = 'a0000000-0000-4000-8000-000000000001';
+  const head = parent.toUpperCase();
+  const self = { ...history, '@id': head, previousCommit: { '@id': parent } };
+  assert.throws(
+    () => verifySuccessor(self, target, head, parent),
+    /Unexpected change history/,
+  );
+});
+
 test('records only the reviewed operation bound to the current branch version', async (t) => {
   const { journal, directory } = await fixture(t);
   await assert.rejects(journal.beginChange({ ...saved, tag: '"other"' }, plan));
@@ -326,6 +343,199 @@ test('a local checkpoint transfer cannot bypass an outstanding server save', asy
   await journal.finishChange(pending);
   assert.deepEqual(await journal.load(), next);
 });
+test('a pending save without its checkpoint blocks project creation, adoption and cleanup', async (t) => {
+  const { journal, directory } = await fixture(t);
+  const pending = await journal.beginChange(saved, plan);
+  await rename(
+    new URL('checkpoint.json', directory),
+    new URL('interrupted.json', directory),
+  );
+  const requests = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('Unexpected request');
+  });
+  const reopened = checkpoint(directory);
+  await assert.rejects(
+    createDrawing({
+      journal: reopened,
+      token: 'test',
+      endpoint: 'http://127.0.0.1:8183',
+      structure: true,
+      imports: true,
+      converter: {},
+    }),
+  );
+  assert.equal(requests.mock.callCount(), 0);
+  await assert.rejects(reopened.load());
+  await assert.rejects(reopened.begin(target, version, text));
+  await assert.rejects(reopened.save(saved));
+  await assert.rejects(reopened.finishChange(pending));
+  assert.deepEqual(await journal.pendingChange(), pending);
+  assert.equal(await journal.pending(), undefined);
+});
+
+test('only the original project and import can complete a pending first checkpoint', async (t) => {
+  const { journal, directory } = await fixture(t, { initialize: false });
+  const initial = { head: id(8), tag: '"empty"' };
+  await journal.begin(target, initial, text);
+  const pending = await journal.pending();
+  const reopened = checkpoint(directory);
+  for (const patch of [
+    { project: id(10) },
+    { name: 'Drawing-' + id(11) },
+    { branch: id(12) },
+    { importText: plan.text, editable: plan.text, originalNames: ['pear'] },
+    { commit: initial.head, seed: initial.head },
+    { tag: initial.tag },
+    { seed: id(7) },
+  ]) {
+    await assert.rejects(reopened.save({ ...saved, ...patch }));
+    assert.deepEqual(await journal.pending(), pending);
+    assert.equal(await journal.load(), undefined);
+  }
+  await reopened.save(saved);
+  assert.deepEqual(await journal.load(), saved);
+  assert.equal(await journal.pending(), undefined);
+});
+
+test('an accepted save cannot replace a checkpoint with an unrelated identity', async (t) => {
+  const { journal, directory } = await fixture(t);
+  const pending = await journal.beginChange(saved, plan);
+  const next = { ...saved, commit: id(5), tag: '"next"', editable: plan.text };
+  const reopened = checkpoint(directory);
+  for (const patch of [
+    { project: id(10) },
+    { branch: id(11) },
+    { name: 'Drawing-' + id(12) },
+    { seed: id(13) },
+    { tag: saved.tag },
+  ]) {
+    await assert.rejects(reopened.save({ ...next, ...patch }, saved, pending));
+    assert.deepEqual(await journal.load(), saved);
+    assert.deepEqual(await journal.pendingChange(), pending);
+  }
+  await reopened.save(next, saved, pending);
+  await reopened.finishChange(pending);
+  assert.deepEqual(await journal.load(), next);
+  assert.equal(await journal.pendingChange(), undefined);
+});
+
+test('pending save cleanup rechecks the checkpoint under the write lock', async (t) => {
+  const { journal, directory } = await fixture(t);
+  const pending = await journal.beginChange(saved, plan);
+  const file = new URL('checkpoint.json', directory);
+  for (const patch of [
+    { project: id(9) },
+    { branch: id(10) },
+    { tag: '"unrelated"' },
+    { commit: id(11), tag: '"other"' },
+  ]) {
+    const altered = { ...saved, ...patch };
+    await writeFile(file, JSON.stringify(altered));
+    await assert.rejects(checkpoint(directory).finishChange(pending));
+    assert.deepEqual(await journal.pendingChange(), pending);
+    assert.deepEqual(await journal.load(), altered);
+  }
+  await writeFile(file, JSON.stringify(saved));
+  await journal.finishChange(pending);
+  assert.equal(await journal.pendingChange(), undefined);
+});
+
+test('cleanup after a restart refuses a different checkpoint even if it has the same text', async (t) => {
+  const { journal, directory } = await fixture(t);
+  const pending = await journal.beginChange(saved, plan);
+  const confirmed = {
+    ...saved,
+    commit: id(5),
+    tag: '"confirmed"',
+    editable: plan.text,
+  };
+  await journal.save(confirmed, saved, pending);
+  const other = { ...confirmed, commit: id(7), tag: '"other"' };
+  const file = new URL('checkpoint.json', directory);
+  await writeFile(file, JSON.stringify(other));
+  await assert.rejects(journal.finishChange(pending, confirmed));
+  assert.deepEqual(await journal.pendingChange(), pending);
+  assert.deepEqual(await journal.load(), other);
+  await writeFile(file, JSON.stringify(confirmed));
+  await journal.finishChange(pending, confirmed);
+  assert.equal(await journal.pendingChange(), undefined);
+});
+
+test('a restart verifies the saved receipt before checking newer edits after a crash', async (t) => {
+  const { journal } = await fixture(t);
+  const pending = await journal.beginChange(saved, plan);
+  const confirmed = {
+    ...saved,
+    commit: id(5),
+    tag: '"confirmed"',
+    editable: plan.text,
+  };
+  await journal.save(confirmed, saved, pending);
+  const root = 'http://127.0.0.1:8183/projects/' + saved.project;
+  const branch = root + '/branches/' + saved.branch;
+  const receipt = root + '/commits/' + confirmed.commit;
+  const calls = [];
+  let matches = false;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options.method]);
+    if (url === root)
+      return Response.json({
+        '@type': 'Project',
+        '@id': saved.project,
+        name: saved.name,
+        description,
+        defaultBranch: { '@id': saved.branch },
+      });
+    if (url === branch)
+      return Response.json(
+        {
+          '@type': 'Branch',
+          '@id': saved.branch,
+          owningProject: { '@id': saved.project },
+          head: { '@id': id(8) },
+        },
+        {
+          headers: { 'Flexo-Branch-Precondition': 'if-match', ETag: '"later"' },
+        },
+      );
+    if (url === receipt)
+      return Response.json({
+        ...history,
+        description:
+          'change' + receiptSuffix(matches ? pending : { attempt: id(11) }),
+      });
+    throw new Error('incomplete history');
+  });
+  const open = () =>
+    createDrawing({
+      journal,
+      token: 'test',
+      endpoint: 'http://127.0.0.1:8183',
+      structure: true,
+      imports: true,
+      converter: {},
+    });
+  await assert.rejects(open(), /Unverified save receipt/);
+  const expected = [
+    [root, 'GET'],
+    [branch, 'GET'],
+    [receipt, 'GET'],
+  ];
+  assert.deepEqual(calls, expected);
+  calls.length = 0;
+  matches = true;
+  await assert.rejects(open());
+  assert.deepEqual(calls.slice(0, 3), expected);
+  assert.equal(calls.length, 4);
+  assert.equal(
+    new URL(calls[3][0]).pathname,
+    new URL(receipt + '/elements').pathname,
+  );
+  assert.ok(calls.every(([, method]) => method === 'GET'));
+  assert.deepEqual(await journal.load(), confirmed);
+  assert.deepEqual(await journal.pendingChange(), pending);
+});
+
 test('competing adoption and save preparation cannot both win', async (t) => {
   const { journal, directory } = await fixture(t);
   const next = { ...saved, commit: id(5), tag: '"next"', editable: plan.text };

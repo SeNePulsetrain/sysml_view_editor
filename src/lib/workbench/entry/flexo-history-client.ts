@@ -37,7 +37,22 @@ export async function inspectUpdates(base: FlexoSnapshot, signal: AbortSignal) {
     signal,
   );
   const latest = branch.snapshot;
-  if (!base.canHistory || !latest?.canHistory) throw new Error();
+  if (!latest) throw new Error();
+  return historySince(base, latest, signal);
+}
+
+export async function historySince(
+  base: FlexoSnapshot,
+  latest: FlexoSnapshot,
+  signal: AbortSignal,
+) {
+  if (
+    !base.canHistory ||
+    !latest.canHistory ||
+    base.project !== latest.project ||
+    base.branch !== latest.branch
+  )
+    throw new Error();
   const newer: FlexoHistory[] = [];
   // A branch can advance even when its text returns to the same value.
   // Show only a verified chain back to this exact local comparison base.

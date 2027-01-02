@@ -661,7 +661,12 @@ export function Workbench({
     }
     const name = snapshot.projectName.trim().slice(0, 120) || snapshot.project;
     await open(
-      sourceProject(name, [{ name: 'generated.sysml', text: snapshot.text }]),
+      sourceProject(
+        name,
+        snapshot.sources?.documents ?? [
+          { name: 'generated.sysml', text: snapshot.text },
+        ],
+      ),
       {
         origin: flexoOrigin(snapshot),
         unsaved: true,

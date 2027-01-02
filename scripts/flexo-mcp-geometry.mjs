@@ -48,7 +48,7 @@ export function measureEdges(pane) {
   return { paths, total: groups.length, nodeOverflow };
 }
 
-function intersects(a, b, margin = 0) {
+export function intersects(a, b, margin = 0) {
   return (
     a.x < b.x + b.width + margin &&
     b.x < a.x + a.width + margin &&
@@ -92,7 +92,7 @@ export function inspectGeometry(
   geometry = { paths: [], total: 0 },
 ) {
   const { paths, total } = geometry;
-  const overview = kind === 'overview';
+  const overview = kind === 'overview' || kind === 'package';
   const issues = [];
   let count = 0;
   function report(type, a, b) {
@@ -122,20 +122,21 @@ export function inspectGeometry(
   return { scope, ...coverage, count, issues };
 }
 
-// Keep earlier symbols as anchors. For each collision try the nearest
-// horizontal and vertical neighbors of the anchors before dropping lower.
-function available(box, anchors) {
-  const candidates = [];
-  for (const target of anchors) {
-    candidates.push(
-      { ...box, x: target.x + target.width + 36 },
-      { ...box, x: target.x - box.width - 36 },
-      { ...box, y: target.y + target.height + 50 },
-      { ...box, y: target.y - box.height - 50 },
-    );
-  }
-  const cost = (point) =>
-    Math.abs(point.x - box.x) + 2 * Math.abs(point.y - box.y);
+const clearance = 16;
+function neighbors(box, target, horizontal = 36, vertical = 50) {
+  return [
+    { ...box, x: target.x + target.width + horizontal },
+    { ...box, x: target.x - box.width - horizontal },
+    { ...box, y: target.y + target.height + vertical },
+    { ...box, y: target.y - box.height - vertical },
+  ];
+}
+
+const distance = (box, point, weight = 1) =>
+  Math.abs(point.x - box.x) + weight * Math.abs(point.y - box.y);
+
+function nearest(box, anchors, candidates) {
+  const cost = (point) => distance(box, point, 2);
   return candidates
     .filter(
       (candidate) =>
@@ -143,8 +144,36 @@ function available(box, anchors) {
     )
     .sort((a, b) => cost(a) - cost(b))
     .find((candidate) =>
-      anchors.every((anchor) => !intersects(candidate, anchor, 16)),
+      anchors.every((anchor) => !intersects(candidate, anchor, clearance)),
     );
+}
+
+export function nextTo(original, anchors) {
+  return nearest(
+    original,
+    anchors,
+    anchors.flatMap((target) => neighbors(original, target)),
+  );
+}
+
+// Only use minimum clearance if a second obstacle blocks the preferred
+// spacing. Keep the original axis preference and strictly reduce travel.
+function tighterGap(box, current, others) {
+  const options = [];
+  for (const target of others) {
+    if (!intersects(box, target)) continue;
+    const normal = neighbors(box, target);
+    const tight = neighbors(box, target, clearance, clearance);
+    for (const [i, point] of tight.entries()) {
+      if (
+        distance(box, point) < distance(box, current) &&
+        distance(box, point, 2) < distance(box, current, 2) &&
+        others.some((other) => intersects(normal[i], other, clearance))
+      )
+        options.push(point);
+    }
+  }
+  return nearest(box, others, options) ?? current;
 }
 
 export function separated(symbols) {
@@ -153,26 +182,33 @@ export function separated(symbols) {
     'Automatic separation is limited to 64 symbols.',
   );
   const anchors = [],
-    queue = [],
-    moves = [];
+    queue = [];
   for (const original of symbols) {
     if (anchors.some((anchor) => intersects(original, anchor)))
       queue.push(original);
     else anchors.push(original);
   }
+  requireLab(
+    queue.length,
+    'No overlapping overview symbols were found. Review any line or label warnings separately.',
+  );
+  const firstMove = anchors.length;
   for (const original of queue) {
-    const location = available(original, anchors);
+    const location = nextTo(original, anchors);
     requireLab(
       location,
       'Move these symbols manually within the layout bounds.',
     );
-    const { symbol, x, y } = location;
-    moves.push({ symbol, x, y });
     anchors.push(location);
   }
-  requireLab(
-    moves.length,
-    'No overlapping overview symbols were found. Review any line or label warnings separately.',
-  );
-  return moves;
+  // Reserve every initial move before tightening a gap, so no improvement
+  // can displace an anchor or force another symbol to travel farther.
+  return queue.map((original, i) => {
+    const index = firstMove + i;
+    const others = anchors.filter((_, k) => k !== index);
+    const location = tighterGap(original, anchors[index], others);
+    anchors[index] = location;
+    const { symbol, x, y } = location;
+    return { symbol, x, y };
+  });
 }

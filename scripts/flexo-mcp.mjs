@@ -7,7 +7,6 @@ import { LabError } from './flexo-mcp-gateway.mjs';
 const modern = '2026-07-28';
 const legacy = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const capabilities = { tools: {} };
-const serverInfo = { name: 'flexo-import-lab', version: '0.1.0' };
 const protocolKey = 'io.modelcontextprotocol/protocolVersion';
 const object = (value) =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -93,6 +92,10 @@ async function execute(tools, name, args, signal) {
 }
 
 function connection(tools, send) {
+  const serverInfo = {
+    name: tools.serverName ?? 'flexo-import-lab',
+    version: '0.1.0',
+  };
   let phase = 'new';
   let active;
   function notify({ method, params }) {
@@ -198,13 +201,17 @@ function connection(tools, send) {
   };
 }
 
-export async function serveFlexoMcp(
-  config,
+export async function serveFlexoMcp(config, input, output) {
+  return serveStdio(labTools(config), input, output);
+}
+
+export async function serveStdio(
+  tools,
   input = process.stdin,
   output = process.stdout,
 ) {
   const send = (message) => output.write(JSON.stringify(message) + '\n');
-  const rpc = connection(labTools(config), send);
+  const rpc = connection(tools, send);
   for await (const line of lines(input)) {
     const reply = rpc.receive(request(line));
     if (reply) send(reply);

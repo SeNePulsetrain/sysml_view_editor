@@ -12,6 +12,8 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
+On Windows, point `SYSML_GO` at the local Go executable specified in the [engine setup](../engine-bridge/README.md). Run `npm run audit` through npm so the audit can use the same CLI without invoking a command shell. The development watcher ignores generated directories inside this checkout, including when a parent folder is also called `sandbox`.
+
 Playwright builds current source before starting its own preview server. Port 4175 must be available; it deliberately refuses to reuse another server that might serve an older build. The build timeout includes engine preparation; prepare engines separately first if starting from an empty cache.
 
 Run a focused project or scenario during development:

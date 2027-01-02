@@ -45,30 +45,36 @@ export function ViewPicker(props: PickerProps) {
             Arrange a view of this commit. Layouts are stored on this gateway,
             separately from the Flexo model.
           </p>
-          <label>
-            Part definition
-            <NativeSelect
-              disabled={disabled}
-              value={owner}
-              onChange={(event) => setOwner(event.target.value)}
-            >
-              {model.owners.map((name) => (
-                <NativeSelectOption key={name} value={name}>
-                  {name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
+          {kind !== 'package' && (
+            <label>
+              Part definition
+              <NativeSelect
+                disabled={disabled}
+                value={owner}
+                onChange={(event) => setOwner(event.target.value)}
+              >
+                {model.owners.map((name) => (
+                  <NativeSelectOption key={name} value={name}>
+                    {name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </label>
+          )}
           <label>
             Diagram
             <NativeSelect
               disabled={disabled}
               value={kind}
-              onChange={(event) =>
-                setKind(
-                  event.target.value === 'structure' ? 'structure' : 'overview',
+              onChange={(event) => {
+                const next = event.target.value;
+                if (
+                  next === 'structure' ||
+                  next === 'overview' ||
+                  next === 'package'
                 )
-              }
+                  setKind(next);
+              }}
             >
               <NativeSelectOption value="structure">
                 Interconnection
@@ -76,12 +82,15 @@ export function ViewPicker(props: PickerProps) {
               <NativeSelectOption value="overview">
                 Overview tree
               </NativeSelectOption>
+              <NativeSelectOption value="package">
+                Package overview
+              </NativeSelectOption>
             </NativeSelect>
           </label>
           <ViewVersions
             key={owner + '-' + kind}
             {...props}
-            owner={owner}
+            owner={kind === 'package' ? model.packageName : owner}
             kind={kind}
           />
         </>

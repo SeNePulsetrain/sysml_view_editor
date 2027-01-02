@@ -4,6 +4,7 @@ import Type from 'typebox';
 import { validator } from '../../contracts/validation.ts';
 import {
   maxTransferSteps,
+  maxHistoryPages,
   parseStructure,
   structureChange,
   structureDraft,
@@ -92,7 +93,7 @@ export function inverseSource(
   return structureDraft(head, inverse)?.text ?? null;
 }
 
-export const maxHistoryPages = 16;
+export { maxHistoryPages };
 
 function checkedChanges(history: FlexoHistory, newer: readonly FlexoHistory[]) {
   const pages = [...newer.map(readHistory), history];

@@ -596,6 +596,65 @@ test('An edit made before the first review can be transferred using verified cur
   expect(posts).toEqual([]);
 });
 
+test('An unreviewed edit follows five verified changes across pages and stays a local draft', async ({
+  page,
+}) => {
+  const { posts, source, plot, state } = await connect(page);
+  const local = text.replace('width = 11', 'width = 12');
+  const names = ['maple', 'pine', 'oak', 'fir', 'ash', 'plum'];
+  const commits = [
+    head,
+    ...['a', 'b', 'c', 'd'].map(
+      (c) => c.repeat(8) + '-1111-4111-8111-111111111111',
+    ),
+    saved,
+  ];
+  const changes = names
+    .slice(1)
+    .map((newName, i) => ({
+      ...history.changes[0]!,
+      commit: commits[i + 1]!,
+      parent: commits[i]!,
+      before: text.replace('maple', names[i]!),
+      after: text.replace('maple', newName),
+      oldName: names[i]!,
+      newName,
+      revertText: null,
+    }))
+    .reverse();
+  const remote = changes[0]!.after;
+  state.head = saved;
+  state.history = {
+    ...history,
+    commit: saved,
+    text: remote,
+    more: true,
+    changes: changes.slice(0, 4),
+  };
+  state.older = { ...state.history, more: false, changes: changes.slice(4) };
+  const requests: string[] = [];
+  await page.route('**/flexo-api/**', async (route) => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.fallback();
+    requests.push(new URL(req.url()).pathname);
+    return route.fulfill({ status: 412, json: { error: 'Branch changed.' } });
+  });
+  await fillSource(source, local);
+  await button(page, 'Apply source').click();
+  await expect(plot).toContainText('DataValue = 12');
+  await button(page, 'Save to Flexo').click();
+  await button(page, 'Compare with Flexo').click();
+  await button(page, 'Check transfer').click();
+  await expect(page.getByText(/Checked 5 commits/)).toBeVisible({
+    timeout: 5000,
+  });
+  await button(page, 'Keep my change').click();
+  await expect(source).toHaveSource(remote.replace('width = 11', 'width = 12'));
+  await expect(button(page, 'Apply source')).toBeEnabled();
+  expect(requests).toEqual(['/flexo-api/review']);
+  expect(posts).toEqual([]);
+});
+
 test('full source files recover a historical addition without replacing a draft or uploading', async ({
   page,
 }) => {

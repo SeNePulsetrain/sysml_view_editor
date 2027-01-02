@@ -38,9 +38,9 @@ async function convert(content, fromFormat, toFormat) {
   return data.content;
 }
 
-// Flexo retains the converter's order in completedProperties and sorts the
-// sysx mirror. Require these exact fields when comparing the full base.
-export function flexoPayload(element) {
+// Validate the converter's source metadata before selecting the exact
+// representation expected in the server snapshot.
+function completionProperties(element) {
   const values = element['sysx:completedProperties'];
   assert.ok(
     Array.isArray(values) &&
@@ -49,6 +49,11 @@ export function flexoPayload(element) {
       !('completedProperties' in element),
     'Unexpected completion metadata',
   );
+  return values;
+}
+
+export function flexoPayload(element) {
+  const values = completionProperties(element);
   return {
     ...element,
     completedProperties: values,
@@ -56,16 +61,32 @@ export function flexoPayload(element) {
   };
 }
 
-export const localConverter = {
+// Current stacks retain the original namespaced array verbatim.
+export const nativeConverter = {
+  preserveQualification: true,
   async compile(text) {
     const raw = JSON.parse(await convert(text, 'sysml', 'api-json'));
     assert.ok(
       Array.isArray(raw) && raw.length <= 125,
       'Invalid drawing conversion',
     );
-    return raw.map(flexoPayload);
+    raw.forEach(completionProperties);
+    return raw;
   },
   print(elements) {
     return convert(JSON.stringify(elements), 'api-json', 'sysml');
   },
 };
+
+export const localConverter = {
+  async compile(text) {
+    return (await nativeConverter.compile(text)).map(flexoPayload);
+  },
+  print: nativeConverter.print,
+};
+
+export function configuredConverter() {
+  return process.env.FLEXO_NATIVE_COMPLETION === '1'
+    ? nativeConverter
+    : localConverter;
+}

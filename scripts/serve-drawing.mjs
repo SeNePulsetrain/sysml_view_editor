@@ -21,8 +21,9 @@ import {
   prepareStructure,
   verifyStructureBase,
   verifyStructureChange,
+  verifyReversal,
 } from './flexo-structure.mjs';
-import { localConverter } from './flexo-convert.mjs';
+import { configuredConverter } from './flexo-convert.mjs';
 import {
   importSession,
   inspectSeed,
@@ -76,6 +77,20 @@ function reviewFields(plan) {
   };
 }
 
+function reviewRequest(body, { project, branch, commit }) {
+  const reversible = body?.reversal === 'required';
+  const fields = ['project', 'branch', 'commit', 'text'];
+  if (reversible) fields.push('reversal');
+  if (
+    !matches(body, fields) ||
+    body.project !== project ||
+    body.branch !== branch ||
+    body.commit !== commit
+  )
+    throw conflict();
+  return reversible;
+}
+
 // Only server-produced changes cross this boundary. The browser never supplies a
 // graph, destination or conditional header when confirming a reviewed change.
 export function drawingSession(
@@ -125,20 +140,19 @@ export function drawingSession(
   }
   async function inspect(body, issueTicket) {
     ready();
-    const { commit } = before;
-    if (
-      !matches(body, ['project', 'branch', 'commit', 'text']) ||
-      body.project !== project ||
-      body.branch !== branch ||
-      body.commit !== commit
-    )
-      throw conflict();
-    const plan = await prepare(before, body.text).catch(() => {
+    const base = before;
+    const { commit } = base;
+    const reversible = reviewRequest(body, base);
+    let plan;
+    try {
+      plan = await prepare(base, body.text);
+      if (reversible) await resolution.verifyReversal(base, plan);
+    } catch {
       throw new DrawingError(
         422,
         'Could not verify this change. Check the name and apply one supported edit at a time.',
       );
-    });
+    }
     ready();
     if (before.commit !== commit) throw conflict();
     const ticket = issueTicket ? register(plan, commit) : undefined;
@@ -148,6 +162,7 @@ export function drawingSession(
       branch,
       commit,
       ...reviewFields(plan),
+      ...(reversible ? { reversible: true } : {}),
     };
   }
   // A proposal from a preview client must not evict a writer's review.
@@ -401,9 +416,23 @@ async function startDrawing(config, request, initialText = source, plan) {
   return { target, base, before, seed };
 }
 
-async function resolvePending(config, request, target, saved, base) {
-  const pending = await config.journal.pendingChange();
-  if (!pending) return saved;
+// A crash can leave an intent after its confirmed checkpoint was flushed.
+// The receipt belongs to that immutable commit, even if a peer has moved on.
+async function verifyRecordedSave(request, target, saved, pending) {
+  assert.ok(
+    pending.project === saved.project &&
+      pending.branch === saved.branch &&
+      saved.tag !== pending.tag,
+  );
+  const history = await (
+    await request(target.root + '/commits/' + saved.commit)
+  ).json();
+  verifySuccessor(history, target, saved.commit, pending.commit);
+  verifyReceipt(history, pending);
+  assert.equal(saved.editable, pending.text);
+}
+
+async function resolvePending(config, request, target, saved, base, pending) {
   assert.ok(
     pending.project === saved.project && pending.branch === saved.branch,
   );
@@ -422,13 +451,7 @@ async function resolvePending(config, request, target, saved, base) {
       pending,
     );
   } else if (pending.commit !== saved.commit) {
-    // A crash between checkpoint replacement and intent cleanup.
-    const history = await (
-      await request(target.root + '/commits/' + base.head)
-    ).json();
-    verifySuccessor(history, target, base.head, pending.commit);
-    verifyReceipt(history, pending);
-    assert.equal(saved.editable, pending.text);
+    await verifyRecordedSave(request, target, saved, pending);
   } else {
     // The original POST can still be in flight. A GET of the old head
     // provides no evidence of rejection, even if its tag is unchanged.
@@ -436,7 +459,7 @@ async function resolvePending(config, request, target, saved, base) {
   }
   assert.equal(base.tag, saved.tag);
   await verifyStableBranch(target, base);
-  await config.journal.finishChange(pending);
+  await config.journal.finishChange(pending, saved);
   return saved;
 }
 
@@ -472,9 +495,19 @@ async function inspectUpdates(
   return { ...proposal, version };
 }
 
-async function resumeUpdatedImport(config, request, target, saved, base) {
+async function resumeUpdatedImport(
+  config,
+  request,
+  target,
+  saved,
+  base,
+  pending,
+) {
   assert.ok(config.structure && base.tag !== saved.tag);
-  assert.equal(await config.journal.pendingChange(), undefined);
+  if (pending) {
+    assert.notEqual(base.tag, pending.tag);
+    await verifyRecordedSave(request, target, saved, pending);
+  }
   const previous = {
     ...(await readCommit(config, target.project, saved.commit)),
     branch: target.branch,
@@ -490,6 +523,17 @@ async function resumeUpdatedImport(config, request, target, saved, base) {
     { head: saved.commit, tag: saved.tag },
     base,
   );
+  if (pending) {
+    assert.ok(
+      [...intermediate, next].every(
+        (step) => step.commit.toLowerCase() !== pending.commit.toLowerCase(),
+      ),
+    );
+    await config.journal.finishChange(pending, saved);
+  } else {
+    assert.equal(await config.journal.pendingChange(), undefined);
+    assert.deepEqual(await config.journal.load(), saved);
+  }
   return {
     target,
     base,
@@ -513,9 +557,18 @@ async function resumeDrawing(config, request, saved) {
       config.imports,
       'An imported checkpoint requires import recovery',
     );
-    saved = await resolvePending(config, request, target, saved, base);
-    if (base.head !== saved.commit)
-      return resumeUpdatedImport(config, request, target, saved, base);
+    const pending = await config.journal.pendingChange();
+    if (base.head !== saved.commit && pending?.commit !== saved.commit)
+      return resumeUpdatedImport(config, request, target, saved, base, pending);
+    if (pending)
+      saved = await resolvePending(
+        config,
+        request,
+        target,
+        saved,
+        base,
+        pending,
+      );
   }
   assert.ok(
     base.tag === saved.tag && base.head === saved.commit,
@@ -539,6 +592,11 @@ async function resumeDrawing(config, request, saved) {
   else await verifyConversion(before, config.converter);
   if (saved.version === 2) await verifyStableBranch(target, base);
   return { target, base, before, seed: saved.seed, saved };
+}
+
+// Synthetic exercises can only request a fresh guarded target.
+export function createExerciseTarget(config) {
+  return newProject(api(config));
 }
 
 export function createDrawing(config) {
@@ -609,6 +667,8 @@ async function openDrawing(config, initialText, plan) {
               assert.equal(base.tag, version.tag);
               await verifyStableBranch(target, version);
             },
+            verifyReversal: (head, plan) =>
+              verifyReversal(head, plan, config.converter),
             history: (head, signal, page) =>
               readHistory(saved, head, signal, page),
           }
@@ -767,7 +827,9 @@ if (import.meta.main) {
     journal:
       process.env.FLEXO_DRAWING_CONTINUE === '1' ? checkpoint() : undefined,
     converter:
-      process.env.FLEXO_DRAWING_CONVERT === '1' ? localConverter : undefined,
+      process.env.FLEXO_DRAWING_CONVERT === '1'
+        ? configuredConverter()
+        : undefined,
   };
   try {
     await launchDrawing(config);

@@ -2,6 +2,7 @@ import Type, { type Static } from 'typebox';
 import { validator } from '$lib/contracts/validation';
 import { structureChange, maxTransferSteps } from './drawing-source';
 import { sourceLimits } from '$lib/workspace/project';
+import { resolveFlexoSources } from '$lib/workspace/project/flexo-sources';
 
 const id = Type.String({
   pattern: '^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$',
@@ -40,6 +41,8 @@ const snapshot = Type.Object(
     commit: id,
     count: positive,
     pages: positive,
+    dependencies: Type.Optional(Type.Unknown()),
+    canRepin: Type.Optional(Type.Literal(true)),
     canRename: Type.Optional(Type.Literal(true)),
     canAppend: Type.Optional(Type.Literal(true)),
     canRetype: Type.Optional(Type.Literal(true)),
@@ -67,7 +70,12 @@ const readChoices = validator(Type.Array(choice), 'Invalid Flexo choices');
 const readSnapshot = validator(snapshot, 'Invalid Flexo snapshot');
 
 export type FlexoChoice = Static<typeof choice>;
-export type FlexoSnapshot = ReturnType<typeof readSnapshot> & {
+export type FlexoSnapshot = Omit<
+  ReturnType<typeof readSnapshot>,
+  'dependencies'
+> & {
+  sources?: ReturnType<typeof resolveFlexoSources>;
+  directLibraries?: readonly string[];
   projectName: string;
   branchName: string;
 };
@@ -89,23 +97,26 @@ function validCapabilities(result: ReturnType<typeof readSnapshot>) {
   );
 }
 
+function canWrite(result: ReturnType<typeof readSnapshot>) {
+  return (
+    result.canRename ||
+    result.canAppend ||
+    result.canRetype ||
+    result.canExtend ||
+    result.canResolve ||
+    result.canHistory ||
+    result.canShareViews
+  );
+}
+
 function loadSnapshot(
   body: unknown,
   project: FlexoChoice,
   branch: FlexoChoice,
 ): FlexoData {
-  const result = readSnapshot(body);
+  const { dependencies, ...result } = readSnapshot(body);
   if (result.update) {
-    if (
-      result.canRename ||
-      result.canAppend ||
-      result.canRetype ||
-      result.canExtend ||
-      result.canResolve ||
-      result.canHistory ||
-      result.text.length > 3500
-    )
-      throw new Error();
+    if (canWrite(result) || result.text.length > 3500) throw new Error();
     const [base, ...other] = result.update.previous;
     verifySourceSteps(base!, [...other, result]);
   }
@@ -116,9 +127,17 @@ function loadSnapshot(
     !validCapabilities(result)
   )
     throw new Error();
+  if (result.canRepin && dependencies === undefined) throw new Error();
+  if (dependencies !== undefined && (result.update || canWrite(result)))
+    throw new Error();
+  const sources =
+    dependencies !== undefined
+      ? resolveFlexoSources(result, dependencies)
+      : undefined;
   return {
     snapshot: {
       ...result,
+      ...(sources ? { sources, directLibraries: sources.directLibraries } : {}),
       projectName: project.name,
       branchName: branch.name,
     },
@@ -135,7 +154,7 @@ export async function loadFlexo(
   if (branch) path += `/${branch.id}/snapshot`;
   const response = await fetch(path, {
     headers: { 'X-Flexo-Client': 'editor' },
-    credentials: 'omit',
+    credentials: flexoCredentials(),
     redirect: 'error',
     cache: 'no-store',
     signal,
@@ -168,4 +187,12 @@ export async function loadFlexo(
   } catch {
     throw new Error('Flexo returned incomplete or mismatched data.');
   }
+}
+
+// Only the opt-in team launcher challenges for a browser account.
+export function flexoCredentials(): RequestCredentials {
+  return typeof document !== 'undefined' &&
+    document.querySelector('meta[name="flexo-team"][content="enabled"]')
+    ? 'same-origin'
+    : 'omit';
 }

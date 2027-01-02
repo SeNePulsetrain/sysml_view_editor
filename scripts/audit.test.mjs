@@ -30,12 +30,14 @@ test('rejects malformed, inconsistent and registry-error reports', () => {
 });
 
 test('CLI requires clean production and development audits and rejects transport failures', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'sysml-audit-'));
-  const env = { ...process.env, PATH: `${directory}:${process.env.PATH}` };
+  const directory = mkdtempSync(join(tmpdir(), 'sysml audit-'));
+  const cli = join(directory, 'npm-cli.js');
+  const env = { ...process.env, npm_execpath: cli };
   const run = (body) => {
-    writeFileSync(join(directory, 'npm'), `#!${process.execPath}\n${body}\n`, {
-      mode: 0o755,
-    });
+    writeFileSync(
+      cli,
+      `if(process.argv[2] !== 'audit' || !process.argv.includes('--json') || !process.argv.includes('--audit-level=low')) process.exit(2);\n${body}\n`,
+    );
     return spawnSync(process.execPath, ['scripts/audit.mjs'], {
       encoding: 'utf8',
       env,

@@ -61,6 +61,49 @@ test('refuses long, cyclic, unrelated or ambiguous histories', async () => {
     assert.deepEqual(calls, [id(2), id(1)]);
   }
 });
+test('a repeated UUID in another case is rejected before fetching it again', async () => {
+  const { reads, history } = reader({
+    [id('A')]: revision('A', 'b'),
+    [id('b')]: revision('b', 'a'),
+    [id('a')]: revision('a', 0),
+  });
+  await assert.rejects(readTransferHistory(target, id('A'), history));
+  assert.deepEqual(reads, [id('A'), id('b')]);
+});
+
+test('the checkpoint UUID cannot also occur as the head or an intermediate commit', async () => {
+  const base = { ...target, commit: id('a') };
+  for (const [head, expected] of [
+    ['A', []],
+    ['C', [id('C')]],
+  ]) {
+    const { reads, history } = reader({
+      [id('C')]: revision('C', 'A'),
+      [id('A')]: revision('A', 'b'),
+      [id('b')]: revision('b', 'a'),
+    });
+    await assert.rejects(readTransferHistory(base, id(head), history));
+    assert.deepEqual(reads, expected);
+  }
+});
+
+test('valid mixed-case commit IDs keep their original spelling', async () => {
+  const { reads, history } = reader({
+    [id('A')]: revision('A', 'b'),
+    [id('b')]: revision('b', 'C'),
+  });
+  const result = await readTransferHistory(
+    { ...target, commit: id('C') },
+    id('A'),
+    history,
+  );
+  assert.deepEqual(reads, [id('A'), id('b')]);
+  assert.deepEqual(
+    result.map((c) => c['@id']),
+    [id('b'), id('A')],
+  );
+});
+
 test('unchanged or malformed heads never cause a request', async () => {
   const { reads, history } = reader();
   for (const head of [target.commit, '/foo', undefined])

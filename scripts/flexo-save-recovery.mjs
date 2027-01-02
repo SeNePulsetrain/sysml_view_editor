@@ -25,7 +25,7 @@ export function verifySuccessor(history, target, head, last) {
       history['@type'] === 'Commit' &&
       history.owningProject?.['@id'] === target.project &&
       history.previousCommit?.['@id'] === last &&
-      head !== last,
+      uuid(head).toLowerCase() !== uuid(last).toLowerCase(),
     'Unexpected change history',
   );
 }

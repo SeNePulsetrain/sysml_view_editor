@@ -67,6 +67,295 @@
 .flexo-preview span {
   color: var(--sysml-muted);
 }
+.flexo-libraries {
+  font-size: 13px;
+  margin-top: 12px;
+}
+.flexo-libraries summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.flexo-libraries ul {
+  padding: 0;
+  list-style: none;
+  margin: 0;
+}
+.flexo-libraries li {
+  margin-top: 8px;
+  padding: 10px 12px;
+  background: var(--sysml-subtle);
+  border-radius: var(--sysml-control-radius);
+  display: grid;
+  gap: 4px;
+  grid-template-columns: auto minmax(0, 1fr);
+  font-size: 12px;
+}
+.flexo-libraries li small {
+  grid-column: 1/-1;
+  color: var(--sysml-muted);
+}
+.flexo-library-change {
+  color: var(--sysml-text);
+  margin-top: 14px;
+  border-top: 1px solid var(--sysml-border);
+  padding-top: 12px;
+}
+.flexo-library-change h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.flexo-library-change label {
+  margin: 10px 0 0;
+}
+.flexo-library-change form {
+  display: grid;
+  gap: 8px;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.flexo-library-change form :is(label, p, span) {
+  grid-column: 1/-1;
+}
+.flexo-library-change :is(input, select) {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: clamp(10px, 4.2vw - 4px, 12px);
+}
+.flexo-library-change select {
+  padding-inline: 8px 32px;
+}
+.flexo-library-change [role='alert'] {
+  color: var(--sysml-error);
+}
+.flexo-library-result {
+  margin-top: 14px;
+  border-radius: var(--sysml-control-radius);
+  background: var(--sysml-subtle);
+  padding: 12px;
+  scroll-margin-block: 20px 96px;
+}
+.flexo-library-result .has-diagnostics {
+  color: var(--sysml-warning);
+}
+.flexo-library-result table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  margin: 6px 0;
+}
+.flexo-library-result th:first-child {
+  text-align: left;
+}
+.flexo-library-result tbody th {
+  font-weight: normal;
+}
+.flexo-library-result th,
+.flexo-library-result td {
+  padding: 3px;
+}
+.flexo-library-result thead {
+  border-bottom: 1px solid var(--sysml-border);
+}
+.flexo-library-result details {
+  margin-top: 8px;
+}
+.flexo-library-result details p {
+  margin-top: 8px;
+}
+.flexo-library-result details strong {
+  text-transform: capitalize;
+}
+.flexo-library-update,
+.flexo-library-reload {
+  margin-top: 16px;
+  scroll-margin-block: 20px;
+}
+.flexo-library-update p,
+.flexo-library-reload p {
+  margin: 6px 0 12px;
+}
+.flexo-library-proposals {
+  margin-top: 10px;
+}
+.flexo-library-proposals > p {
+  margin-top: 8px;
+}
+.flexo-review-history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.flexo-review-history button {
+  justify-self: start;
+}
+.flexo-review-history details {
+  background: var(--sysml-subtle);
+  padding: 10px 12px;
+  border-radius: var(--sysml-control-radius);
+}
+.flexo-review-history summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.flexo-review-history time {
+  display: block;
+  color: var(--sysml-muted);
+  font-weight: 400;
+  margin-left: 14px;
+}
+.flexo-review-history dl {
+  margin-top: 8px;
+  border-top: 1px solid var(--sysml-border);
+}
+.flexo-review-history dl > div {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+.flexo-review-history dt {
+  color: var(--sysml-muted);
+}
+.flexo-review-history code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.flexo-history-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 540px) {
+  .flexo-review-history dl > div {
+    display: block;
+  }
+}
+.flexo-proposal-preview {
+  background: var(--sysml-subtle);
+  border-radius: var(--sysml-control-radius);
+  margin-top: 8px;
+  padding: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.flexo-proposal-preview label {
+  margin: 0;
+}
+.flexo-proposal-preview button {
+  justify-self: start;
+}
+.flexo-proposal-preview dl,
+.flexo-library-update dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 12px;
+}
+.flexo-proposal-preview dt,
+.flexo-library-update dt {
+  color: var(--sysml-muted);
+}
+.flexo-library-impact {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: var(--sysml-control-radius);
+  background: var(--sysml-subtle);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.flexo-library-impact h4,
+.flexo-library-impact h5 {
+  font-weight: 600;
+}
+.flexo-library-impact h4 {
+  font-size: 14px;
+}
+.flexo-library-impact p {
+  margin: 0;
+  font-size: 12px;
+}
+.flexo-library-impact ul {
+  max-height: min(9rem, 17dvh);
+  overflow: auto;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.flexo-library-impact li {
+  background: transparent;
+  margin: 0;
+  padding: 3px 0;
+  grid-template-columns: 6.5em minmax(0, 1fr);
+  gap: 4px;
+}
+.flexo-library-impact li span {
+  color: var(--sysml-muted);
+  text-transform: capitalize;
+}
+.flexo-library-impact code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.flexo-library-update .dialog-actions {
+  margin-top: 16px;
+}
+.flexo-library-reload [role='alert'] {
+  color: var(--sysml-error);
+}
+@media (max-width: 540px) {
+  .flexo-library-impact {
+    margin-top: 14px;
+    padding: 12px;
+    border-radius: var(--sysml-control-radius);
+    background: var(--sysml-subtle);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .flexo-library-impact h4,
+  .flexo-library-impact h5 {
+    font-weight: 600;
+  }
+  .flexo-library-impact h4 {
+    font-size: 14px;
+  }
+  .flexo-library-impact p {
+    margin: 0;
+    font-size: 12px;
+  }
+  .flexo-library-impact ul {
+    max-height: min(9rem, 17dvh);
+    overflow: auto;
+    margin-top: 4px;
+    font-size: 12px;
+  }
+  .flexo-library-impact li {
+    background: transparent;
+    margin: 0;
+    padding: 3px 0;
+    grid-template-columns: 6.5em minmax(0, 1fr);
+    gap: 4px;
+  }
+  .flexo-library-impact li span {
+    color: var(--sysml-muted);
+    text-transform: capitalize;
+  }
+  .flexo-library-impact code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .flexo-library-update .dialog-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .flexo-library-change form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .flexo-download {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
