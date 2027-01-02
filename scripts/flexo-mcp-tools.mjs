@@ -36,7 +36,7 @@ const adjustment = Type.Object(
   },
   { additionalProperties: false },
 );
-const operation = Type.Object(
+export const operation = Type.Object(
   {
     base: uuid,
     kind: Type.Union(
@@ -73,7 +73,7 @@ function adjustedValue(kind, oldType, { expected, delta }) {
   return result;
 }
 
-function propose(text, { owner, kind, name, value }) {
+export function propose(text, { owner, kind, name, value }) {
   requireLab((kind === 'definition') === (value === undefined), invalidEdit);
   const model = parseStructure(text);
   const adding = ['definition', 'addition', 'attribute'].includes(kind);

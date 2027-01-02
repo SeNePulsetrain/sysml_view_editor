@@ -7,7 +7,7 @@ import { recoverPin } from './flexo-pin-commit.mjs';
 import { openTeam } from './flexo-team.mjs';
 import { createFlexoServer } from './serve-flexo.mjs';
 
-async function privateDirectory(path) {
+export async function privateDirectory(path) {
   const dir = await realpath(path);
   const info = await lstat(dir);
   if (

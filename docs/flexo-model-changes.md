@@ -74,3 +74,38 @@ The following end-to-end checks create disposable projects, perform real writes 
 FLEXO_NATIVE_COMPLETION=1 node scripts/check-flexo-mcp.mjs --create-synthetic-project --with-reversible
 node scripts/check-flexo-reconnect.mjs --create-synthetic-project --approve-test-and-reversal
 ```
+
+## Keep model proposals and decisions across restarts
+
+Use the dedicated model review server on a trusted isolated host with one existing version 2 import checkpoint. Stop the regular drawing launcher for this checkpoint first. The review server offers MCP clients a restricted HTTP endpoint on loopback. It does not expose the drawing gateway's ordinary commit route. It supports reversible renames and retypes of existing parts and changes to existing integer attributes. A new endpoint, project or branch needs its own ledger.
+
+Build the editor. Configure the converter and Flexo service credential on the server only, as for the local import lab. Create the private directory and two or more accounts using [the team account instructions](flexo-team.md#set-up-the-review-server). Keep `users.json`, `model.sqlite` and the checkpoint private. The SQLite database retains authors, decisions, element and revision identifiers, requested names and values. The checkpoint contains model data. Use a separate directory for each trust boundary and restrict file access to the server account.
+
+```sh
+node scripts/serve-flexo-model-team.mjs --allow-model-update CHECKPOINT_DIRECTORY PRIVATE_DIRECTORY
+```
+
+The first directory contains the selected `checkpoint.json`. Startup requires a verified existing import without a pending write. Use one process per client, on the same host, with only that user's `FLEXO_MODEL_ACCOUNT` set to `name:SECRET`. Never pass a secret on the command line. The server checks the role on every call, independently of the client's tool list.
+
+```sh
+node scripts/serve-flexo-model-team.mjs --stdio author
+node scripts/serve-flexo-model-team.mjs --stdio reviewer
+```
+
+1. The author reads `read_model` and calls `propose_model_change` with that commit as `base` and the edit fields described above. For example, choose `kind: "value"`, `owner: "Plot"`, `name: "width"` and `value: "10"`. Keep the returned proposal `id`.
+2. The reviewer finds recent IDs via `model_events` and calls `get_model_change` with the selected `id`. Verify the author, base, element identity and both source versions. A reviewer who accepts this exact delta calls `approve_model_change` with `id`, `base`, `proof` and `confirm: true`. The proof is tied to this reviewer and proposal. Approval does not write to Flexo.
+3. The same reviewer can recover the `decision` via `get_model_change` after restart. To decline a proposal or revoke one's own approval call `decline_model_change` with `id`, `base` and `confirm: true`. To publish, explicitly confirm with `publish_model_change` and `id`, `base`, `decision` and `confirm: true`. The service revalidates the change, requests a fresh ticket internally and verifies the successor, element and source before recording the commit.
+4. Read `model_events` again, using `before` with the smallest sequence number to page backwards. Inspect `get_model_change` for the recorded commit. To undo, propose the inverse against the new head and review it separately. If a peer changed the head, create a fresh proposal against the new source.
+
+At most 64 proposals are active. Proposals expire after eight hours. An approval lasts up to five minutes and cannot outlive its proposal. The decision survives a restart within this interval. If a reply is lost, check the events first. If a send remains in `sending` or `unknown`, writes remain blocked even after restart. Preserve the ledger and checkpoint and inspect the Flexo branch history. Never retry a write automatically or discard the ledger to bypass the block. The test service has no automatic administrator override.
+
+The host and local accounts are trusted. A reviewer can approve and publish, so give this role only to a trusted decision maker. Flexo sees one service identity. This local workflow does not provide production SSO or a tamper-proof audit trail.
+
+## Check the live workflows
+
+The following opt-in commands create disposable synthetic projects and write real commits. Use only a conditional test stack with the matching converter. The first runs two preview clients and a separate writer. The second runs a temporary team server with separate accounts and three restarts. It removes its temporary accounts and ledger, leaving the synthetic project and checkpoint available for inspection.
+
+```sh
+FLEXO_NATIVE_COMPLETION=1 node scripts/check-flexo-mcp.mjs --create-synthetic-project --with-competition
+FLEXO_NATIVE_COMPLETION=1 node scripts/check-flexo-mcp.mjs --create-synthetic-project --with-model-team
+```

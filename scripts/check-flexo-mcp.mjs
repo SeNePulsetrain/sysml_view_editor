@@ -454,7 +454,126 @@ async function reversible(a, b, base) {
   return restored;
 }
 
+async function competing(a, b, writer, base) {
+  const [first, second, third] = await Promise.all([
+    a('review_change', {
+      ...draft(base, 'width', '9'),
+      requireReversible: true,
+    }),
+    b('review_change', {
+      ...draft(base, 'height', '13'),
+      requireReversible: true,
+    }),
+    writer('review_change', {
+      ...draft(base, 'width', '10'),
+      requireReversible: true,
+    }),
+  ]);
+  const proposals = [first.proposal, second.proposal, third.proposal];
+  const initial = await a('check_proposals', { onto: base, proposals });
+  assert.deepEqual(
+    initial.results.map((r) => r.overlapsWith),
+    [[2], [], [0]],
+  );
+  const winner = await writer('commit_change', confirm(third));
+  const args = { onto: winner.commit, proposals };
+  const reports = await Promise.all([
+    a('check_proposals', args),
+    b('check_proposals', args),
+  ]);
+  assert.deepEqual(reports[0], reports[1]);
+  const { results } = reports[0];
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ['conflict', 'reviewable', 'matched'],
+  );
+  assert.equal(results[0].change.commit, winner.commit);
+  assert.equal(results[2].change.commit, winner.commit);
+  await writer(
+    'review_proposal',
+    { proposal: first.proposal, onto: winner.commit },
+    /conflict/,
+  );
+  console.log(
+    'PASS three clients agree on competing, independent and saved edits',
+  );
+  const reviewed = await writer('review_proposal', {
+    proposal: second.proposal,
+    onto: winner.commit,
+  });
+  assert.equal(reviewed.requireReversible, true);
+  const next = await writer('commit_change', confirm(reviewed));
+  const undo = await writer('review_proposal', {
+    proposal: winner.reversal,
+    onto: next.commit,
+  });
+  const kept = await writer('commit_change', confirm(undo));
+  assert.equal(kept.text, source.text.replace('height = 11', 'height = 13'));
+  const last = await writer('review_proposal', {
+    proposal: next.reversal,
+    onto: kept.commit,
+  });
+  const restored = await writer('commit_change', confirm(last));
+  assert.equal(restored.text, source.text);
+  const report = await b('check_proposals', {
+    onto: restored.commit,
+    proposals,
+  });
+  assert.deepEqual(
+    report.results.map((r) => r.status),
+    ['conflict', 'matchedEarlier', 'matchedEarlier'],
+  );
+  const history = await a('compare_model', {
+    from: base,
+    base: restored.commit,
+  });
+  assert.deepEqual(
+    history.changes.map((c) => c.commit),
+    [winner.commit, next.commit, kept.commit, restored.commit],
+  );
+  console.log(
+    'PASS four verified commits preserve the independent edit and detect reuse after restoration',
+  );
+  return restored;
+}
+
+function verifyReadback(flag, readback) {
+  const proposals = flag === '--with-proposals',
+    editor = flag === '--with-editor',
+    competition = flag === '--with-competition';
+  if (competition || flag === '--with-reversible') {
+    const reference = configuredConverter().preserveQualification
+      ? 'Clover::Leaf'
+      : 'Leaf';
+    assert.ok(readback.text.includes('part leaf : ' + reference + ';'));
+    assert.ok(readback.text.includes('width = 8;'));
+    assert.ok(readback.text.includes('height = 11;'));
+  } else
+    assert.ok(
+      proposals
+        ? readback.text.includes('width = 8;') &&
+            readback.text.includes('height = 16;')
+        : editor
+          ? readback.text.includes('width = 10;') &&
+            readback.text.includes('height = 11;')
+          : readback.text.includes('width = 11;') &&
+            readback.text.includes('height = 13;'),
+    );
+}
+async function teamExercise(config, directory) {
+  const { checkModelTeam } = await import('./check-flexo-model-team.mjs');
+  const server = await launchDrawing(config, 0);
+  try {
+    await seed(server.address().port);
+  } finally {
+    const closed = new Promise((resolve) => server.close(resolve));
+    server.closeAllConnections();
+    await closed;
+  }
+  await checkModelTeam(config, new URL(alias + '/', directory));
+}
 async function run(flag) {
+  const competition = flag === '--with-competition';
   const editor = flag === '--with-editor';
   const proposals = flag === '--with-proposals';
   const views = editor || flag === '--enable-views';
@@ -473,6 +592,7 @@ async function run(flag) {
     library: { directory, original: { load: async () => undefined } },
     ...(views ? { viewDirectory: new URL('layouts/', directory) } : {}),
   };
+  if (flag === '--with-model-team') return teamExercise(config, directory);
   const server = await launchDrawing(config, 0);
   const port = server.address().port;
   let saves = 0;
@@ -482,12 +602,24 @@ async function run(flag) {
   const clients = [];
   try {
     const { project, branch, commit } = await seed(port);
-    clients.push(connectMcpProbe(port, views, proposals ? 'preview' : 'write'));
-    clients.push(connectMcpProbe(port, views));
+    clients.push(
+      connectMcpProbe(
+        port,
+        views,
+        proposals || competition ? 'preview' : 'write',
+      ),
+    );
+    clients.push(
+      connectMcpProbe(port, views, competition ? 'preview' : 'write'),
+    );
     const [a, b] = clients.map((client) => client.call);
     const journal = checkpoint(new URL(alias + '/', directory));
     let latest, restart;
-    if (proposals) {
+    if (competition) {
+      const writer = connectMcpProbe(port, false);
+      clients.push(writer);
+      latest = await competing(a, b, writer.call, commit);
+    } else if (proposals) {
       const reader = connectMcpProbe(port, false, 'read');
       clients.push(reader);
       ({ restored: latest, restart } = await exchange(
@@ -509,24 +641,7 @@ async function run(flag) {
     assert.equal(saves, proposals ? 7 : editor ? 5 : 4);
     const readback = await checkout(config, project, branch);
     assert.equal(readback.commit, latest.commit);
-    if (flag === '--with-reversible') {
-      const reference = config.converter.preserveQualification
-        ? 'Clover::Leaf'
-        : 'Leaf';
-      assert.ok(readback.text.includes('part leaf : ' + reference + ';'));
-      assert.ok(readback.text.includes('width = 8;'));
-      assert.ok(readback.text.includes('height = 11;'));
-    } else
-      assert.ok(
-        proposals
-          ? readback.text.includes('width = 8;') &&
-              readback.text.includes('height = 16;')
-          : editor
-            ? readback.text.includes('width = 10;') &&
-              readback.text.includes('height = 11;')
-            : readback.text.includes('width = 11;') &&
-              readback.text.includes('height = 13;'),
-      );
+    verifyReadback(flag, readback);
     if (restart) await checkRestart(config, readback, restart);
     assert.equal((await journal.load()).editable, latest.text);
     assert.equal(await journal.pendingChange(), undefined);
@@ -552,10 +667,12 @@ if (import.meta.main) {
         '--with-editor',
         '--with-proposals',
         '--with-reversible',
+        '--with-competition',
+        '--with-model-team',
       ].includes(flag))
   ) {
     console.error(
-      'Requires the isolated Flexo lab, FLEXO_TOKEN and --create-synthetic-project [--enable-views|--with-editor|--with-proposals|--with-reversible].',
+      'Requires the isolated Flexo lab, FLEXO_TOKEN and --create-synthetic-project [--enable-views|--with-editor|--with-proposals|--with-reversible|--with-competition|--with-model-team].',
     );
     process.exitCode = 1;
   } else {
